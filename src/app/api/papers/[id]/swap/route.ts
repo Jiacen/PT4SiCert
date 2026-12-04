@@ -1,0 +1,165 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { query, withTransaction } from "@/lib/db";
+import { requireApiPermission } from "@/lib/auth";
+
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiPermission("paper:manage");
+  if (auth.error) return auth.error;
+
+  const { id } = await context.params;
+  const paperId = Number(id);
+  const { searchParams } = new URL(req.url);
+  const itemId = Number(searchParams.get("item_id") || 0);
+  if (!Number.isInteger(paperId) || !Number.isInteger(itemId) || itemId <= 0) {
+    return NextResponse.json({ error: "参数无效" }, { status: 400 });
+  }
+
+  const itemRes = await query<{
+    question_id: string;
+    subject_id: string;
+    topic_id: string;
+    question_type: string;
+    difficulty: string;
+  }>(
+    `SELECT i.question_id, q.subject_id, q.topic_id, q.question_type, q.difficulty
+     FROM exam_paper_items i
+     JOIN questions q ON q.id = i.question_id
+     WHERE i.id = $1 AND i.paper_id = $2`,
+    [itemId, paperId]
+  );
+  if (itemRes.rows.length === 0) {
+    return NextResponse.json({ error: "未找到试卷题目" }, { status: 404 });
+  }
+  const cur = itemRes.rows[0];
+
+  const candRes = await query<{
+    id: string;
+    short_code: string;
+    topic_name: string;
+    difficulty: string;
+    quality_summary: string;
+    exposure_count: number;
+    stem: string;
+  }>(
+    `SELECT q.id, q.short_code, t.name AS topic_name, q.difficulty,
+            q.quality_summary, q.exposure_count, q.stem
+     FROM questions q
+     JOIN topics t ON t.id = q.topic_id
+     WHERE q.review_status = 'approved'
+       AND q.subject_id = $1
+       AND q.question_type = $2
+       AND q.id NOT IN (SELECT question_id FROM exam_paper_items WHERE paper_id = $3)
+     ORDER BY
+       (CASE WHEN q.topic_id = $4 THEN 0 ELSE 1 END),
+       (CASE WHEN q.difficulty = $5 THEN 0 ELSE 1 END),
+       (CASE WHEN q.quality_summary = 'good' THEN 0 ELSE 1 END),
+       q.exposure_count ASC,
+       q.id DESC
+     LIMIT 15`,
+    [Number(cur.subject_id), cur.question_type, paperId, Number(cur.topic_id), cur.difficulty]
+  );
+
+  return NextResponse.json({
+    candidates: candRes.rows.map((r) => ({ ...r, id: Number(r.id) })),
+  });
+}
+
+const swapSchema = z.object({
+  item_id: z.number().int().positive(),
+  new_question_id: z.number().int().positive(),
+});
+
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiPermission("paper:manage");
+  if (auth.error) return auth.error;
+
+  const { id } = await context.params;
+  const paperId = Number(id);
+  if (!Number.isInteger(paperId) || paperId <= 0) {
+    return NextResponse.json({ error: "无效试卷 ID" }, { status: 400 });
+  }
+
+  try {
+    const body = await req.json();
+    const parsed = swapSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "参数错误" }, { status: 400 });
+    }
+    const { item_id, new_question_id } = parsed.data;
+
+    await withTransaction(async (client) => {
+      const pRes = await client.query<{ status: string }>(
+        `SELECT status FROM exam_papers WHERE id = $1 FOR UPDATE`,
+        [paperId]
+      );
+      if (pRes.rows.length === 0) throw Object.assign(new Error("试卷不存在"), { status: 404 });
+      if (["locked", "exported", "archived"].includes(pRes.rows[0].status)) {
+        throw Object.assign(new Error("已锁定或已导出的试卷禁止换题"), { status: 423 });
+      }
+
+      const itemRes = await client.query<{ question_id: string }>(
+        `SELECT question_id FROM exam_paper_items WHERE id = $1 AND paper_id = $2 FOR UPDATE`,
+        [item_id, paperId]
+      );
+      if (itemRes.rows.length === 0) {
+        throw Object.assign(new Error("试卷题目不存在"), { status: 404 });
+      }
+      const oldQId = Number(itemRes.rows[0].question_id);
+
+      const newQRes = await client.query<{ review_status: string }>(
+        `SELECT review_status FROM questions WHERE id = $1`,
+        [new_question_id]
+      );
+      if (newQRes.rows.length === 0 || newQRes.rows[0].review_status !== "approved") {
+        throw Object.assign(new Error("仅支持替换为「已审核」题目"), { status: 400 });
+      }
+
+      await client.query(
+        `UPDATE exam_paper_items SET question_id = $1 WHERE id = $2 AND paper_id = $3`,
+        [new_question_id, item_id, paperId]
+      );
+      // 同步尚未交卷的试做任务作答槽位，防止换题后试做漏题或仍批改旧题（已交卷的历史报告保持不变）
+      await client.query(
+        `UPDATE paper_pilot_answers a
+         SET question_id = $1,
+             submitted_answer = '',
+             is_correct = NULL,
+             elapsed_seconds = NULL,
+             is_flagged = false,
+             flag_comment = '',
+             answered_at = NULL
+         FROM paper_pilot_runs r
+         WHERE a.run_id = r.id
+           AND r.paper_id = $2
+           AND r.status IN ('assigned', 'in_progress')
+           AND a.question_id = $3`,
+        [new_question_id, paperId, oldQId]
+      );
+      await client.query(
+        `UPDATE questions SET exposure_count = GREATEST(0, exposure_count - 1) WHERE id = $1`,
+        [oldQId]
+      );
+      await client.query(
+        `UPDATE questions SET exposure_count = exposure_count + 1, last_used_at = now() WHERE id = $1`,
+        [new_question_id]
+      );
+    });
+
+    return NextResponse.json({ ok: true });
+  } catch (err: unknown) {
+    const status = (err as { status?: number })?.status;
+    if (status) return NextResponse.json({ error: (err as Error).message }, { status });
+    const pgErr = err as { code?: string };
+    if (pgErr?.code === "23505") {
+      return NextResponse.json({ error: "目标题目已在本试卷中，请选其他候选题" }, { status: 409 });
+    }
+    return NextResponse.json({ error: "单题换题失败" }, { status: 500 });
+  }
+}

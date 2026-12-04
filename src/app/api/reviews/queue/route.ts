@@ -1,0 +1,121 @@
+import { NextRequest, NextResponse } from "next/server";
+import { query } from "@/lib/db";
+import { requireApiPermission } from "@/lib/auth";
+
+export async function GET(req: NextRequest) {
+  const auth = await requireApiPermission("review:vote");
+  if (auth.error) return auth.error;
+
+  const { searchParams } = new URL(req.url);
+  const subjectId = Number(searchParams.get("subject_id") || 0);
+  const topicId = Number(searchParams.get("topic_id") || 0);
+  const reviewStatus = searchParams.get("review_status") || "all_active";
+  const unvotedOnly = searchParams.get("unvoted_only") !== "false";
+  const limit = Math.min(50, Math.max(1, Number(searchParams.get("limit") || 20)));
+
+  const params: unknown[] = [auth.user.id];
+  const where: string[] = [`q.review_status IN ('pending', 'approved')`];
+
+  if (reviewStatus === "pending" || reviewStatus === "approved") {
+    params.push(reviewStatus);
+    where.push(`q.review_status = $${params.length}`);
+  }
+  if (subjectId > 0) {
+    params.push(subjectId);
+    where.push(`q.subject_id = $${params.length}`);
+  }
+  if (topicId > 0) {
+    params.push(topicId);
+    where.push(`q.topic_id = $${params.length}`);
+  }
+  if (unvotedOnly) {
+    where.push(`my_rev.id IS NULL`);
+  }
+
+  params.push(limit);
+
+  const qRes = await query<{
+    id: string;
+    short_code: string;
+    subject_id: string;
+    subject_name: string;
+    topic_id: string;
+    topic_name: string;
+    question_type: "single" | "multiple" | "blank";
+    difficulty: "easy" | "medium" | "hard";
+    stem: string;
+    stem_media_ids: string[];
+    correct_answer: string;
+    analysis: string;
+    analysis_media_ids: string[];
+    review_status: string;
+    good_count: number;
+    neutral_count: number;
+    bad_count: number;
+    quality_summary: string;
+    author_name: string;
+    my_vote: string | null;
+    my_comment: string | null;
+  }>(
+    `SELECT q.id, q.short_code, q.subject_id, s.name AS subject_name,
+            q.topic_id, t.name AS topic_name, q.question_type, q.difficulty,
+            q.stem, q.stem_media_ids, q.correct_answer, q.analysis, q.analysis_media_ids,
+            q.review_status, q.good_count, q.neutral_count, q.bad_count, q.quality_summary,
+            u.display_name AS author_name,
+            my_rev.vote AS my_vote, my_rev.comment AS my_comment
+     FROM questions q
+     JOIN subjects s ON s.id = q.subject_id
+     JOIN topics t ON t.id = q.topic_id
+     JOIN users u ON u.id = q.author_id
+     LEFT JOIN question_reviews my_rev ON my_rev.question_id = q.id AND my_rev.reviewer_id = $1
+     WHERE ${where.join(" AND ")}
+     ORDER BY (CASE WHEN q.review_status = 'pending' THEN 0 ELSE 1 END),
+              (q.good_count + q.neutral_count + q.bad_count) ASC,
+              q.id DESC
+     LIMIT $${params.length}`,
+    params
+  );
+
+  const qIds = qRes.rows.map((r) => Number(r.id));
+  const optsByQ = new Map<
+    number,
+    Array<{ option_label: string; option_text: string; media_id: number | null }>
+  >();
+
+  if (qIds.length > 0) {
+    const optRes = await query<{
+      question_id: string;
+      option_label: string;
+      option_text: string;
+      media_id: string | null;
+    }>(
+      `SELECT question_id, option_label, option_text, media_id
+       FROM question_options
+       WHERE question_id = ANY($1::bigint[])
+       ORDER BY question_id ASC, sort_order ASC, option_label ASC`,
+      [qIds]
+    );
+    for (const o of optRes.rows) {
+      const qid = Number(o.question_id);
+      const list = optsByQ.get(qid) || [];
+      list.push({
+        option_label: o.option_label,
+        option_text: o.option_text,
+        media_id: o.media_id ? Number(o.media_id) : null,
+      });
+      optsByQ.set(qid, list);
+    }
+  }
+
+  return NextResponse.json({
+    items: qRes.rows.map((r) => ({
+      ...r,
+      id: Number(r.id),
+      subject_id: Number(r.subject_id),
+      topic_id: Number(r.topic_id),
+      stem_media_ids: (r.stem_media_ids || []).map(Number),
+      analysis_media_ids: (r.analysis_media_ids || []).map(Number),
+      options: optsByQ.get(Number(r.id)) || [],
+    })),
+  });
+}

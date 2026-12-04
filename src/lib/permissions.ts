@@ -1,0 +1,176 @@
+/**
+ * SiCert 4 选 1 岗位角色权限模型（单选角色，防泄题、防越权）
+ * - reviewer    评委老师：仅「做题式众评」「考前试做」2 个菜单
+ * - author      出题老师：题库与出题全套（改本人未锁定题）+ 众评（提难度建议）+ 考前试做
+ * - manager     审核管理员：出题 + 审阅与试做全套（终审/改任意题与难度/锁定）+ 蓝图与组卷（严禁导出试卷/全库备份/缺口看板/系统后台）
+ * - super_admin 超级管理员：全部功能（唯一可导出考试星 .docx、全库备份、库存缺口看板与系统后台）
+ */
+
+export type RoleKey = "reviewer" | "author" | "manager" | "super_admin";
+
+export interface RoleDefinition {
+  key: RoleKey;
+  label: string;
+  badgeCls: string;
+  summary: string;
+  allowedMenus: string;
+  restrictions: string;
+}
+
+export const ROLE_DEFINITIONS: readonly RoleDefinition[] = [
+  {
+    key: "reviewer",
+    label: "评委老师",
+    badgeCls: "bg-sky-50 text-sky-800 border-sky-200",
+    summary: "只审题打分与考前试做，不接触全库列表",
+    allowedMenus: "做题式众评（打分 + 提难度建议）、考前试做（仅指派给自己的卷）",
+    restrictions: "看不到题库管理，不可出题、改题、组卷、导出或进后台",
+  },
+  {
+    key: "author",
+    label: "出题老师",
+    badgeCls: "bg-slate-100 text-slate-800 border-slate-200",
+    summary: "日常出题、批量导入与修改本人退回题，并参与众评试做",
+    allowedMenus: "题库管理（仅改本人未锁定题）、在线出题、批量导入、待我修改、做题式众评、考前试做",
+    restrictions: "不可改他人题目/难度/审核状态，不可组卷、导出或进后台",
+  },
+  {
+    key: "manager",
+    label: "审核管理员",
+    badgeCls: "bg-amber-50 text-amber-800 border-amber-200",
+    summary: "科目审核把关、改题改难度与组卷验卷",
+    allowedMenus: "题库与出题全套（可改任意题/难度/状态/锁定）、审阅与试做全套（含终审与分歧）、组卷模板、试卷管理（组卷/换题/指派试做）",
+    restrictions: "严禁导出考试星 .docx、严禁全库备份、不可看库存缺口看板与系统后台",
+  },
+  {
+    key: "super_admin",
+    label: "超级管理员",
+    badgeCls: "bg-teal-50 text-teal-800 border-teal-200",
+    summary: "核心负责人专属（建议仅开放给 1–2 位负责人）",
+    allowedMenus: "全部功能：唯一拥有导出考试星 .docx、全库备份、库存缺口看板及系统后台（动态字典 / 账号权限 / AI 模型）",
+    restrictions: "无限制",
+  },
+] as const;
+
+export type LegacyPermissionKey =
+  | "question:create_own"
+  | "question:view_all"
+  | "question:edit_any"
+  | "question:import"
+  | "review:vote"
+  | "review:adjudicate"
+  | "question:lock_retire"
+  | "paper:pilot"
+  | "paper:manage"
+  | "paper:export"
+  | "analytics:manage"
+  | "dict:manage"
+  | "user:manage";
+
+export type PermissionKey = LegacyPermissionKey | `role:${RoleKey}`;
+
+export const ALL_PERMISSION_KEYS: PermissionKey[] = ["role:super_admin"];
+
+const ROLE_CAPABILITIES: Record<RoleKey, readonly LegacyPermissionKey[]> = {
+  reviewer: ["review:vote", "paper:pilot"],
+  author: [
+    "question:create_own",
+    "question:view_all",
+    "question:import",
+    "review:vote",
+    "paper:pilot",
+  ],
+  manager: [
+    "question:create_own",
+    "question:view_all",
+    "question:import",
+    "question:edit_any",
+    "review:vote",
+    "review:adjudicate",
+    "question:lock_retire",
+    "paper:pilot",
+    "paper:manage",
+  ],
+  super_admin: [
+    "question:create_own",
+    "question:view_all",
+    "question:edit_any",
+    "question:import",
+    "review:vote",
+    "review:adjudicate",
+    "question:lock_retire",
+    "paper:pilot",
+    "paper:manage",
+    "paper:export",
+    "analytics:manage",
+    "dict:manage",
+    "user:manage",
+  ],
+};
+
+/** 从用户的 is_super_admin 与 permissions 数组解析出唯一岗位角色（兼容历史旧数据） */
+export function getUserRole(
+  user: { is_super_admin: boolean; permissions?: string[] | null } | null | undefined
+): RoleKey {
+  if (!user) return "reviewer";
+  if (user.is_super_admin) return "super_admin";
+  const perms = user.permissions || [];
+  if (perms.includes("role:super_admin")) return "super_admin";
+  if (
+    perms.includes("role:manager") ||
+    perms.includes("question:manage") ||
+    perms.includes("review:adjudicate") ||
+    perms.includes("question:edit_any") ||
+    perms.includes("paper:manage")
+  ) {
+    return "manager";
+  }
+  if (
+    perms.includes("role:author") ||
+    perms.includes("question:author") ||
+    perms.includes("question:create_own") ||
+    perms.includes("question:import")
+  ) {
+    return "author";
+  }
+  return "reviewer";
+}
+
+export function getRoleDefinition(role: RoleKey): RoleDefinition {
+  return ROLE_DEFINITIONS.find((r) => r.key === role) || ROLE_DEFINITIONS[0];
+}
+
+export function roleToStorage(role: RoleKey): { is_super_admin: boolean; permissions: string[] } {
+  if (role === "super_admin") {
+    return { is_super_admin: true, permissions: ["role:super_admin"] };
+  }
+  return { is_super_admin: false, permissions: [`role:${role}`] };
+}
+
+export function hasPermission(
+  user: { is_super_admin: boolean; permissions: string[] } | null | undefined,
+  perm: PermissionKey
+): boolean {
+  if (!user) return false;
+  const role = getUserRole(user);
+  if (role === "super_admin") return true;
+  if (perm === `role:${role}`) return true;
+  return ROLE_CAPABILITIES[role].includes(perm as LegacyPermissionKey);
+}
+
+export function hasAnyPermission(
+  user: { is_super_admin: boolean; permissions: string[] } | null | undefined,
+  perms: PermissionKey[]
+): boolean {
+  if (!user) return false;
+  return perms.some((p) => hasPermission(user, p));
+}
+
+export function getDefaultHomePath(
+  user: { is_super_admin: boolean; permissions: string[] } | null | undefined
+): string {
+  if (!user) return "/login";
+  const role = getUserRole(user);
+  if (role === "reviewer") return "/review";
+  return "/questions";
+}
