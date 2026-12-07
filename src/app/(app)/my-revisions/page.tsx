@@ -65,7 +65,7 @@ export default function MyRevisionsPage() {
                   <div className="text-sm text-slate-900 mt-1">{item.stem}</div>
                 </div>
                 <Link
-                  href={`/questions/${item.id}`}
+                  href={`/questions/${item.id}?from=%2Fmy-revisions`}
                   className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-xs font-medium"
                 >
                   <Edit3 className="w-3.5 h-3.5" /> 立即修改并重提

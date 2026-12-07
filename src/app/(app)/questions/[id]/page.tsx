@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Lock,
@@ -16,6 +16,10 @@ import {
   Clock,
   UserCheck,
   Sparkles,
+  ThumbsUp,
+  MinusCircle,
+  ThumbsDown,
+  MessageSquare,
 } from "lucide-react";
 import QuestionEditor, { InitialQuestionData, OptionState } from "@/components/QuestionEditor";
 import { hasPermission } from "@/lib/permissions";
@@ -40,6 +44,66 @@ interface AuditLogItem {
   summary: string;
   actor_name: string | null;
   created_at: string;
+}
+
+interface ReviewItem {
+  id: number;
+  reviewer_id: number;
+  reviewer_name: string;
+  vote: "good" | "neutral" | "bad";
+  comment: string;
+  is_dispute_resolved: boolean;
+  updated_at: string;
+}
+
+const VOTE_META: Record<
+  "good" | "neutral" | "bad",
+  { label: string; badgeCls: string; activeCls: string }
+> = {
+  good: {
+    label: "好",
+    badgeCls: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    activeCls: "bg-emerald-600 text-white border-emerald-600",
+  },
+  neutral: {
+    label: "中立",
+    badgeCls: "bg-slate-100 text-slate-700 border-slate-200",
+    activeCls: "bg-slate-700 text-white border-slate-700",
+  },
+  bad: {
+    label: "不好",
+    badgeCls: "bg-rose-50 text-rose-700 border-rose-200",
+    activeCls: "bg-rose-600 text-white border-rose-600",
+  },
+};
+
+function resolveBackTarget(rawFrom: string | null): { href: string; label: string; isAdjudicate: boolean } {
+  if (!rawFrom || !rawFrom.startsWith("/") || rawFrom.startsWith("//") || rawFrom.includes("\\")) {
+    return { href: "/questions", label: "返回题库列表", isAdjudicate: false };
+  }
+  const pathOnly = rawFrom.split("?")[0];
+  if (pathOnly === "/review/adjudicate") {
+    return { href: rawFrom, label: "返回终审与分歧", isAdjudicate: true };
+  }
+  if (pathOnly === "/review") {
+    return { href: rawFrom, label: "返回做题式众评", isAdjudicate: false };
+  }
+  if (pathOnly === "/my-revisions") {
+    return { href: rawFrom, label: "返回待我修改", isAdjudicate: false };
+  }
+  if (pathOnly === "/dashboard") {
+    return { href: rawFrom, label: "返回运营看板", isAdjudicate: false };
+  }
+  if (pathOnly.startsWith("/papers")) {
+    return { href: rawFrom, label: "返回试卷详情", isAdjudicate: false };
+  }
+  if (pathOnly.startsWith("/pilot")) {
+    return { href: rawFrom, label: "返回试做报告", isAdjudicate: false };
+  }
+  if (pathOnly === "/mutex-groups") {
+    return { href: rawFrom, label: "返回互斥变式组", isAdjudicate: false };
+  }
+  return { href: rawFrom, label: "返回题库列表", isAdjudicate: false };
 }
 
 interface UserOption {
@@ -83,13 +147,19 @@ interface QuestionDetail extends InitialQuestionData {
   performance?: QuestionPerformance;
   courses: Array<{ id: number; code: string; title: string }>;
   audit_logs: AuditLogItem[];
+  reviews?: ReviewItem[];
+  my_review?: { vote: "good" | "neutral" | "bad"; comment: string; updated_at: string } | null;
+  can_vote_quality?: boolean;
 }
 
 const DIFF_LABEL: Record<string, string> = { easy: "简单", medium: "普通", hard: "困难" };
 
-export default function QuestionDetailPage() {
+function QuestionDetailInner() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const qId = Number(params.id);
+  const backTarget = resolveBackTarget(searchParams.get("from"));
 
   const [detail, setDetail] = useState<QuestionDetail | null>(null);
   const [users, setUsers] = useState<UserOption[]>([]);
@@ -117,6 +187,12 @@ export default function QuestionDetailPage() {
   // Quick reassign author
   const [selectedAuthorId, setSelectedAuthorId] = useState<number>(0);
 
+  // Quality vote state
+  const [myVote, setMyVote] = useState<"good" | "neutral" | "bad" | "">("");
+  const [myVoteComment, setMyVoteComment] = useState("");
+  const [voteBusy, setVoteBusy] = useState(false);
+  const [voteMsg, setVoteMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
   const loadDetail = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -132,6 +208,8 @@ export default function QuestionDetailPage() {
       });
       setSelectedAuthorId(Number(q.author_id));
       setRevisionAssignee(Number(q.author_id));
+      setMyVote(q.my_review?.vote || "");
+      setMyVoteComment(q.my_review?.comment || "");
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
     } finally {
@@ -198,7 +276,7 @@ export default function QuestionDetailPage() {
 
   async function handleChangeStatus(
     nextStatus: "pending" | "approved" | "needs_revision" | "retired",
-    opts?: { comment?: string; assigneeId?: number }
+    opts?: { comment?: string; assigneeId?: number; returnAfter?: boolean }
   ) {
     if (!detail) return;
     if (nextStatus === "needs_revision" && !opts?.comment?.trim()) {
@@ -232,11 +310,57 @@ export default function QuestionDetailPage() {
       }
       setRevisionOpen(false);
       setRevisionComment("");
+      window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
+      if (opts?.returnAfter) {
+        router.push(backTarget.href);
+        return;
+      }
       const stLabel = STATUS_META[nextStatus]?.label || nextStatus;
       flash("ok", `已将本题状态更新为「${stLabel}」`);
       await loadDetail();
     } finally {
       setBusyAction(false);
+    }
+  }
+
+  async function handleSubmitQualityVote() {
+    if (!detail) return;
+    if (!myVote) {
+      setVoteMsg({ type: "err", text: "请先选择质量评价：好 / 中立 / 不好" });
+      return;
+    }
+    if (myVote === "bad" && !myVoteComment.trim()) {
+      setVoteMsg({ type: "err", text: "评为「不好」时请填写具体问题或修改建议" });
+      return;
+    }
+    setVoteBusy(true);
+    setVoteMsg(null);
+    try {
+      const res = await fetch("/api/reviews/vote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question_id: detail.id,
+          vote: myVote,
+          comment: myVoteComment.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setVoteMsg({ type: "err", text: data.error || "提交质量评分失败" });
+        return;
+      }
+      const lbl = VOTE_META[myVote].label;
+      setVoteMsg({
+        type: "ok",
+        text: `已提交你的质量评分「${lbl}」，当前聚合质量：${QUALITY_META[data.quality_summary]?.label || data.quality_summary}（好${data.good_count} / 中${data.neutral_count} / 差${data.bad_count}）`,
+      });
+      window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
+      await loadDetail();
+    } catch (e) {
+      setVoteMsg({ type: "err", text: e instanceof Error ? e.message : "提交失败" });
+    } finally {
+      setVoteBusy(false);
     }
   }
 
@@ -273,8 +397,8 @@ export default function QuestionDetailPage() {
   if (error || !detail) {
     return (
       <div className="space-y-3">
-        <Link href="/questions" className="text-sm text-[#007a7c] hover:underline">
-          ← 返回题库列表
+        <Link href={backTarget.href} className="text-sm text-[#007a7c] hover:underline">
+          ← {backTarget.label}
         </Link>
         <div className="rounded border border-red-300 bg-red-50 p-4 text-sm text-red-700">
           {error || "题目不存在"}
@@ -334,10 +458,10 @@ export default function QuestionDetailPage() {
     <div className="space-y-4">
       <div className="space-y-2">
         <Link
-          href="/questions"
+          href={backTarget.href}
           className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-[#007a7c]"
         >
-          <ArrowLeft className="w-3.5 h-3.5" /> 返回题库列表
+          <ArrowLeft className="w-3.5 h-3.5" /> {backTarget.label}
         </Link>
 
         <div className="flex items-center gap-2.5 flex-wrap">
@@ -455,14 +579,26 @@ export default function QuestionDetailPage() {
               <span className="text-xs font-medium text-slate-600 mr-1">审核状态操作：</span>
 
               {perms.canAdjudicate && detail.review_status !== "approved" && (
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() => handleChangeStatus("approved")}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> 设为已审核
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => handleChangeStatus("approved")}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> 设为已审核
+                  </button>
+                  {backTarget.isAdjudicate && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => handleChangeStatus("approved", { returnAfter: true })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border border-emerald-600 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> 通过并返回终审队列
+                    </button>
+                  )}
+                </>
               )}
 
               {perms.canAdjudicate && (
@@ -615,6 +751,22 @@ export default function QuestionDetailPage() {
                 >
                   {busyAction ? "提交中..." : "确认设为「待修改」"}
                 </button>
+                {backTarget.isAdjudicate && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      handleChangeStatus("needs_revision", {
+                        comment: revisionComment,
+                        assigneeId: revisionAssignee,
+                        returnAfter: true,
+                      })
+                    }
+                    className="px-3.5 py-1 rounded border border-rose-600 bg-white hover:bg-rose-50 text-rose-700 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    退回并返回终审队列
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -632,6 +784,126 @@ export default function QuestionDetailPage() {
           )}
         </div>
       )}
+
+      {/* 众评质量反馈与评语明细 */}
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <MessageSquare className="w-4 h-4 text-[#007a7c]" />
+            <span className="font-semibold text-slate-900">题目质量投票与众评反馈</span>
+            <span className={`px-1.5 py-0.5 rounded border font-medium ${qm.cls}`}>
+              当前聚合：{qm.label}（好 {detail.good_count} / 中 {detail.neutral_count} / 差 {detail.bad_count}）
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            每人独立 1 票自动聚合；详情页投票为明答审阅，不计入盲做实测得分率
+          </span>
+        </div>
+
+        {detail.can_vote_quality ? (
+          <div className="flex flex-wrap items-center gap-2 bg-slate-50/80 border border-slate-200 rounded-md p-2.5">
+            <span className="text-xs font-medium text-slate-600 shrink-0">
+              {detail.my_review ? "修改我的评分：" : "我的质量评分："}
+            </span>
+            <div className="inline-flex items-center gap-1.5">
+              {(["good", "neutral", "bad"] as const).map((v) => {
+                const vm = VOTE_META[v];
+                const active = myVote === v;
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    disabled={voteBusy}
+                    onClick={() => setMyVote(v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      active ? vm.activeCls : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    {v === "good" && <ThumbsUp className="w-3 h-3" />}
+                    {v === "neutral" && <MinusCircle className="w-3 h-3" />}
+                    {v === "bad" && <ThumbsDown className="w-3 h-3" />}
+                    {vm.label}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="text"
+              value={myVoteComment}
+              onChange={(e) => setMyVoteComment(e.target.value)}
+              placeholder={
+                myVote === "bad"
+                  ? "评为「不好」必填：请写明题干/选项/答案问题或修改建议..."
+                  : "可选评语：如表述清晰、建议补充解析或调整难度..."
+              }
+              className="flex-1 min-w-[220px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
+            />
+            <button
+              type="button"
+              disabled={voteBusy || !myVote}
+              onClick={handleSubmitQualityVote}
+              className="px-3 py-1 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+            >
+              {voteBusy ? "提交中..." : detail.my_review ? "更新我的投票" : "提交质量评分"}
+            </button>
+          </div>
+        ) : (
+          <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded px-3 py-2">
+            {detail.review_status === "draft"
+              ? "草稿题目尚未提交审核，暂不可进行质量投票。"
+              : detail.review_status === "retired"
+              ? "题目已停用，不可进行质量投票。"
+              : currentUser && !currentUser.is_super_admin && currentUser.id === detail.author_id
+              ? "防自评规则：本人提交的题目不可自评，需由其他老师或超级管理员投票评价。"
+              : "当前角色无质量投票权限，仅可查看已有众评记录。"}
+          </div>
+        )}
+
+        {voteMsg && (
+          <div
+            className={`rounded border px-3 py-1.5 text-xs ${
+              voteMsg.type === "ok"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                : "border-red-300 bg-red-50 text-red-700"
+            }`}
+          >
+            {voteMsg.text}
+          </div>
+        )}
+
+        {(detail.reviews || []).length > 0 && (
+          <div className="space-y-1.5 max-h-48 overflow-y-auto pt-0.5">
+            <div className="text-[11px] font-medium text-slate-500">
+              已有众评明细（{(detail.reviews || []).length} 条）：
+            </div>
+            {(detail.reviews || []).map((rv) => {
+              const vm = VOTE_META[rv.vote] || VOTE_META.neutral;
+              return (
+                <div
+                  key={rv.id}
+                  className="flex items-start justify-between gap-3 text-xs bg-slate-50/70 rounded px-2.5 py-1.5 border border-slate-100"
+                >
+                  <div className="flex items-start gap-2 flex-wrap">
+                    <span className="font-medium text-slate-800">{rv.reviewer_name}</span>
+                    <span className={`px-1.5 py-0.5 rounded border text-[11px] ${vm.badgeCls}`}>
+                      {vm.label}
+                    </span>
+                    {rv.vote === "bad" && rv.is_dispute_resolved && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[11px]">
+                        已消警
+                      </span>
+                    )}
+                    <span className="text-slate-700">{rv.comment || "（无评语）"}</span>
+                  </div>
+                  <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                    {new Date(rv.updated_at).toLocaleString("zh-CN")}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       <QuestionEditor
         key={`${detail.id}-${detail.is_locked}-${detail.review_status}-${canEditThisQuestion}`}
@@ -670,5 +942,13 @@ export default function QuestionDetailPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function QuestionDetailPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-slate-400">正在加载题目详情...</div>}>
+      <QuestionDetailInner />
+    </Suspense>
   );
 }

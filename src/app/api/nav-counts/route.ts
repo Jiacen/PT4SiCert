@@ -29,7 +29,7 @@ export async function GET() {
        CASE WHEN $3::boolean THEN (
          SELECT count(*) FROM questions q
          WHERE q.review_status = 'pending'
-           AND q.author_id <> $1
+           AND ($6::boolean OR q.author_id <> $1)
            AND NOT EXISTS (
              SELECT 1 FROM question_reviews r
              WHERE r.question_id = q.id AND r.reviewer_id = $1
@@ -52,7 +52,7 @@ export async function GET() {
          WHERE (has_unresolved_dispute = true AND review_status <> 'retired')
             OR review_status = 'pending'
        ) ELSE 0 END::text AS adjudicate_total`,
-    [u.id, needRevisions, needReview, needPilot, needAdjudicate]
+    [u.id, needRevisions, needReview, needPilot, needAdjudicate, u.is_super_admin]
   );
 
   const row = res.rows[0];

@@ -747,7 +747,7 @@ export default function DashboardPage() {
                 <div key={q.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <Link
-                      href={`/questions/${q.id}`}
+                      href={`/questions/${q.id}?from=%2Fdashboard`}
                       className="font-mono font-semibold text-[#007a7c] hover:underline mr-2"
                     >
                       {q.short_code}
@@ -917,7 +917,7 @@ export default function DashboardPage() {
                       <tr key={q.id} className="hover:bg-slate-50/70">
                         <td className="px-3 py-2.5 font-mono">
                           <Link
-                            href={`/questions/${q.id}`}
+                            href={`/questions/${q.id}?from=%2Fdashboard`}
                             className="font-semibold text-[#007a7c] hover:underline"
                           >
                             {q.short_code}
@@ -1002,7 +1002,7 @@ export default function DashboardPage() {
                             </button>
                           ) : (
                             <Link
-                              href={`/questions/${q.id}`}
+                              href={`/questions/${q.id}?from=%2Fdashboard`}
                               className="text-[#007a7c] hover:underline"
                             >
                               查看详情

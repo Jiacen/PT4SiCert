@@ -15,8 +15,11 @@ export async function GET(req: NextRequest) {
   const limit = parseSafeInt(searchParams.get("limit"), 20, 1, 50);
 
   const params: unknown[] = [auth.user.id];
-  // 禁止自评：众评队列默认排除本人提交的题目
-  const where: string[] = [`q.review_status IN ('pending', 'approved')`, `q.author_id <> $1`];
+  // 超级管理员可对全库题目质量投票；其余角色禁止自评，队列排除本人提交的题目
+  const where: string[] = [`q.review_status IN ('pending', 'approved')`];
+  if (!auth.user.is_super_admin) {
+    where.push(`q.author_id <> $1`);
+  }
 
   if (reviewStatus === "pending" || reviewStatus === "approved") {
     params.push(reviewStatus);

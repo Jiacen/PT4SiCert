@@ -286,7 +286,7 @@ export default function MutexGroupsPage() {
                     >
                       <div className="min-w-0 flex-1">
                         <Link
-                          href={`/questions/${m.id}`}
+                          href={`/questions/${m.id}?from=%2Fmutex-groups`}
                           className="font-mono font-semibold text-[#007a7c] hover:underline mr-2"
                         >
                           {m.short_code}

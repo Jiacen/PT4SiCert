@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -54,10 +55,34 @@ const VOTE_LABEL: Record<string, { text: string; cls: string }> = {
 
 const PAGE_SIZE = 25;
 
-export default function AdjudicatePage() {
-  const [tab, setTab] = useState<"disputes" | "pending">("disputes");
-  const [groupId, setGroupId] = useState<number>(0);
-  const [page, setPage] = useState<number>(1);
+function buildAdjudicateUrl(tab: "disputes" | "pending", groupId: number, page: number): string {
+  const sp = new URLSearchParams();
+  sp.set("tab", tab);
+  if (groupId > 0) sp.set("group_id", String(groupId));
+  if (page > 1) sp.set("page", String(page));
+  return `/review/adjudicate?${sp.toString()}`;
+}
+
+function AdjudicateInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const tab: "disputes" | "pending" =
+    searchParams.get("tab") === "pending" ? "pending" : "disputes";
+  const rawGroup = Number(searchParams.get("group_id") || "0");
+  const groupId = Number.isInteger(rawGroup) && rawGroup > 0 ? rawGroup : 0;
+  const rawPage = Number(searchParams.get("page") || "1");
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+
+  const updateQuery = useCallback(
+    (nextTab: "disputes" | "pending", nextGroupId: number, nextPage: number) => {
+      router.replace(buildAdjudicateUrl(nextTab, nextGroupId, nextPage), { scroll: false });
+    },
+    [router]
+  );
+
+  const currentListUrl = buildAdjudicateUrl(tab, groupId, page);
+  const fromParam = encodeURIComponent(currentListUrl);
 
   const [groups, setGroups] = useState<GroupStat[]>([]);
   const [items, setItems] = useState<AdjudicateItem[]>([]);
@@ -93,14 +118,14 @@ export default function AdjudicatePage() {
       // 若当前页超出最新总页数（例如整页审批完），自动回退到上一页
       const maxPage = Math.max(1, Math.ceil(Number(data.filtered_total || 0) / PAGE_SIZE));
       if (page > maxPage) {
-        setPage(maxPage);
+        updateQuery(tab, groupId, maxPage);
       }
     } catch (e) {
       setFeedback({ type: "err", text: e instanceof Error ? e.message : "加载失败" });
     } finally {
       setLoading(false);
     }
-  }, [tab, groupId, page]);
+  }, [tab, groupId, page, updateQuery]);
 
   useEffect(() => {
     loadPage();
@@ -153,10 +178,7 @@ export default function AdjudicatePage() {
 
         <div className="flex items-center gap-1 bg-white border border-slate-200 p-1 rounded-md text-xs">
           <button
-            onClick={() => {
-              setTab("disputes");
-              setPage(1);
-            }}
+            onClick={() => updateQuery("disputes", groupId, 1)}
             className={`px-3 py-1.5 rounded font-medium cursor-pointer ${
               tab === "disputes" ? "bg-rose-600 text-white" : "text-slate-600 hover:bg-slate-100"
             }`}
@@ -164,10 +186,7 @@ export default function AdjudicatePage() {
             分歧待复核 ({disputeTotal})
           </button>
           <button
-            onClick={() => {
-              setTab("pending");
-              setPage(1);
-            }}
+            onClick={() => updateQuery("pending", groupId, 1)}
             className={`px-3 py-1.5 rounded font-medium cursor-pointer ${
               tab === "pending" ? "bg-[#007a7c] text-white" : "text-slate-600 hover:bg-slate-100"
             }`}
@@ -182,10 +201,7 @@ export default function AdjudicatePage() {
         <span className="text-slate-500 font-medium mr-1">专业分组：</span>
         <button
           type="button"
-          onClick={() => {
-            setGroupId(0);
-            setPage(1);
-          }}
+          onClick={() => updateQuery(tab, 0, 1)}
           className={`px-2.5 py-1 rounded-full border cursor-pointer transition-colors ${
             groupId === 0
               ? "bg-[#007a7c] text-white border-[#007a7c] font-medium"
@@ -201,10 +217,7 @@ export default function AdjudicatePage() {
             <button
               key={g.id}
               type="button"
-              onClick={() => {
-                setGroupId(g.id);
-                setPage(1);
-              }}
+              onClick={() => updateQuery(tab, g.id, 1)}
               className={`px-2.5 py-1 rounded-full border cursor-pointer transition-colors ${
                 active
                   ? "bg-[#007a7c] text-white border-[#007a7c] font-medium"
@@ -250,7 +263,7 @@ export default function AdjudicatePage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <AlertTriangle className="w-4 h-4 text-rose-600" />
                       <Link
-                        href={`/questions/${item.id}`}
+                        href={`/questions/${item.id}?from=${fromParam}`}
                         className="font-mono font-semibold text-sm text-[#007a7c] hover:underline"
                       >
                         {item.short_code}
@@ -378,7 +391,7 @@ export default function AdjudicatePage() {
                         />
                       </td>
                       <td className="px-3 py-2.5 font-mono font-semibold text-[#007a7c]">
-                        <Link href={`/questions/${item.id}`} className="hover:underline">
+                        <Link href={`/questions/${item.id}?from=${fromParam}`} className="hover:underline">
                           {item.short_code}
                         </Link>
                       </td>
@@ -431,7 +444,7 @@ export default function AdjudicatePage() {
             <button
               type="button"
               disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => updateQuery(tab, groupId, Math.max(1, page - 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" /> 上一页
@@ -439,7 +452,7 @@ export default function AdjudicatePage() {
             <button
               type="button"
               disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => updateQuery(tab, groupId, Math.min(totalPages, page + 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >
               下一页 <ChevronRight className="w-3.5 h-3.5" />
@@ -486,5 +499,19 @@ export default function AdjudicatePage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function AdjudicatePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-slate-400">
+          加载终审队列中...
+        </div>
+      }
+    >
+      <AdjudicateInner />
+    </Suspense>
   );
 }

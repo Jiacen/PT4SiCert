@@ -82,7 +82,17 @@ export async function POST(req: NextRequest) {
         throw Object.assign(new Error("题目不存在"), { status: 404 });
       }
       const q = qCheck.rows[0];
-      if (Number(q.author_id) === auth.user.id) {
+      if (q.review_status === "draft") {
+        throw Object.assign(new Error("草稿题目尚未提交审核，暂不可进行质量投票"), {
+          status: 400,
+        });
+      }
+      if (q.review_status === "retired") {
+        throw Object.assign(new Error("已停用的题目不可进行质量投票"), {
+          status: 400,
+        });
+      }
+      if (!auth.user.is_super_admin && Number(q.author_id) === auth.user.id) {
         throw Object.assign(
           new Error("不能对自己提交的题目进行众评投票，本人题目初始保持中立，需由其他老师评审"),
           { status: 403 }

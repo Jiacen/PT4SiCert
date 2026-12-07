@@ -99,7 +99,7 @@ export async function GET(
     return NextResponse.json({ error: "无权查看他人题目" }, { status: 403 });
   }
 
-  const [optRes, courseRes, logRes, perfRes, thresholds] = await Promise.all([
+  const [optRes, courseRes, logRes, reviewRes, perfRes, thresholds] = await Promise.all([
     query<{
       id: string;
       option_label: string;
@@ -132,6 +132,23 @@ export async function GET(
        WHERE l.question_id = $1
        ORDER BY l.created_at DESC
        LIMIT 30`,
+      [qId]
+    ),
+    query<{
+      id: string;
+      reviewer_id: string;
+      reviewer_name: string;
+      vote: "good" | "neutral" | "bad";
+      comment: string;
+      is_dispute_resolved: boolean;
+      updated_at: string;
+    }>(
+      `SELECT r.id, r.reviewer_id, u.display_name AS reviewer_name,
+              r.vote, r.comment, r.is_dispute_resolved, r.updated_at
+       FROM question_reviews r
+       JOIN users u ON u.id = r.reviewer_id
+       WHERE r.question_id = $1
+       ORDER BY r.updated_at DESC`,
       [qId]
     ),
     query<{
@@ -220,6 +237,30 @@ export async function GET(
         title: c.title,
       })),
       audit_logs: logRes.rows.map((l) => ({ ...l, id: Number(l.id) })),
+      reviews: reviewRes.rows.map((r) => ({
+        id: Number(r.id),
+        reviewer_id: Number(r.reviewer_id),
+        reviewer_name: r.reviewer_name,
+        vote: r.vote,
+        comment: r.comment,
+        is_dispute_resolved: r.is_dispute_resolved,
+        updated_at: r.updated_at,
+      })),
+      my_review: (() => {
+        const mine = reviewRes.rows.find((r) => Number(r.reviewer_id) === auth.user.id);
+        return mine
+          ? {
+              vote: mine.vote,
+              comment: mine.comment,
+              updated_at: mine.updated_at,
+            }
+          : null;
+      })(),
+      can_vote_quality:
+        hasPermission(auth.user, "review:vote") &&
+        row.review_status !== "draft" &&
+        row.review_status !== "retired" &&
+        (auth.user.is_super_admin || Number(row.author_id) !== auth.user.id),
       performance: {
         sample_count: sampleCount,
         avg_score_rate_pct: avgScoreRatePct,
