@@ -64,7 +64,7 @@ const SUBJECTS: SubjectSeed[] = [
   // 1. PLC 控制系统
   {
     group: "PLC 控制系统",
-    code: "S200S",
+    code: "200SMART",
     name: "S7-200 SMART (含 G2)",
     topics: [
       "基本硬件功能（含结构、安装接线、存储卡）",
@@ -448,7 +448,7 @@ const PRESET_BLUEPRINTS: BlueprintSeed[] = [
     ],
   },
   {
-    code: "KAAS-S200S",
+    code: "KAAS-200SMART",
     name: "小型电气自动化认证 S7-200 SMART（初级）",
     description: "KAAS 官方 70 题标准蓝图（40 单选 + 30 多选；35 简单 + 23 普通 + 12 困难）",
     rules: [

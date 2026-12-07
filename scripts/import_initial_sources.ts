@@ -586,15 +586,22 @@ async function readDocxParasWithMedia(absPath: string): Promise<DocxPara[]> {
   for (const m of docXml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
     const inner = m[1];
     const hasNumPr = /<w:numPr\b/.test(inner);
-    const texts = [...inner.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)]
-      .map((t) =>
-        t[1]
-          .replace(/&lt;/g, "<")
-          .replace(/&gt;/g, ">")
-          .replace(/&amp;/g, "&")
-          .replace(/&quot;/g, '"')
-          .replace(/&apos;/g, "'")
-      )
+    const texts = [
+      ...inner.matchAll(
+        /<w:t\b(?![^>]*\/>)[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b[^>]*\/>/g
+      ),
+    ]
+      .map((t) => {
+        if (t[1] !== undefined) {
+          return t[1]
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">")
+            .replace(/&amp;/g, "&")
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'");
+        }
+        return t[0].startsWith("<w:br") ? "\n" : " ";
+      })
       .join("");
 
     const imgs: Array<{ buffer: Buffer; filename: string }> = [];
@@ -1059,7 +1066,7 @@ async function parseKaasAll(): Promise<RawQuestion[]> {
 
       const q: RawQuestion = {
         sourcePriority: 1,
-        sourceTag: "KAAS-2.1-S200S",
+        sourceTag: "KAAS-2.1-200SMART",
         sourceDetail: `KAAS 2.1 DOCX 第${qIdx}题`,
         reviewStatus: "approved",
         isLocked: false,
@@ -1097,10 +1104,32 @@ async function parseKaasAll(): Promise<RawQuestion[]> {
         }
         continue;
       }
-      if (/^(Quiz Example|Table of contents|S7-200 SMART PLC Questions|单选|多选|\d+\.$)/i.test(t) && t.length < 40) {
+      if (
+        /^(Quiz Example|Table of contents|\d*\.?\s*S7-200 SMART PLC Questions|单选|多选|\d+\.$)/i.test(
+          t
+        ) &&
+        t.length < 55
+      ) {
         continue;
       }
-      const optM = t.match(/^([A-H])[\.、:：\)\）]\s*(.*)$/);
+      if (/^(正确)?答案\s*[:：]/i.test(t) && current) {
+        current.answer = t.replace(/^(正确)?答案\s*[:：]/i, "").trim();
+        continue;
+      }
+      if (/^一级(知识点|分类)\s*[:：]/i.test(t) && current) {
+        current.rawTopic = t.replace(/^一级(知识点|分类)\s*[:：]/i, "").trim();
+        continue;
+      }
+      if (/^二级(知识点|分类)\s*[:：]/i.test(t) && current) {
+        current.subTopic = t.replace(/^二级(知识点|分类)\s*[:：]/i, "").trim();
+        continue;
+      }
+      if (/^难度\s*[:：]/i.test(t) && current) {
+        current.difficulty = t.replace(/^难度\s*[:：]/i, "").trim();
+        flush();
+        continue;
+      }
+      const optM = t.match(/^([A-H])[\.．、:：\)\）]\s*(.*)$/);
       if (optM && current) {
         const opt: OptionDraft = {
           label: optM[1].toUpperCase(),
@@ -1126,23 +1155,6 @@ async function parseKaasAll(): Promise<RawQuestion[]> {
         current.options.push(opt);
         continue;
       }
-      if (/^正确答案[:：]/i.test(t) && current) {
-        current.answer = t.replace(/^正确答案[:：]/i, "").trim();
-        continue;
-      }
-      if (/^一级知识点[:：]/i.test(t) && current) {
-        current.rawTopic = t.replace(/^一级知识点[:：]/i, "").trim();
-        continue;
-      }
-      if (/^二级知识点[:：]/i.test(t) && current) {
-        current.subTopic = t.replace(/^二级知识点[:：]/i, "").trim();
-        continue;
-      }
-      if (/^难度[:：]/i.test(t) && current) {
-        current.difficulty = t.replace(/^难度[:：]/i, "").trim();
-        flush();
-        continue;
-      }
       // Otherwise: new stem (or continuation if current has no options yet)
       if (current && current.options.length === 0 && !current.answer) {
         current.stem += "\n" + t;
@@ -1150,7 +1162,7 @@ async function parseKaasAll(): Promise<RawQuestion[]> {
       } else {
         if (current) flush();
         current = {
-          stem: t.replace(/^\d+[\.、]\s*/, ""),
+          stem: t.replace(/^\d+[\.．、]\s*/, ""),
           options: [],
           answer: "",
           rawTopic: "",

@@ -144,15 +144,22 @@ export async function POST(req: NextRequest) {
       for (const m of docXml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
         const inner = m[1];
         const txt = cleanText(
-          [...inner.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)]
-            .map((t) =>
-              t[1]
-                .replace(/&lt;/g, "<")
-                .replace(/&gt;/g, ">")
-                .replace(/&amp;/g, "&")
-                .replace(/&quot;/g, '"')
-                .replace(/&apos;/g, "'")
-            )
+          [
+            ...inner.matchAll(
+              /<w:t\b(?![^>]*\/>)[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b[^>]*\/>/g
+            ),
+          ]
+            .map((t) => {
+              if (t[1] !== undefined) {
+                return t[1]
+                  .replace(/&lt;/g, "<")
+                  .replace(/&gt;/g, ">")
+                  .replace(/&amp;/g, "&")
+                  .replace(/&quot;/g, '"')
+                  .replace(/&apos;/g, "'");
+              }
+              return t[0].startsWith("<w:br") ? "\n" : " ";
+            })
             .join("")
         );
         const mediaIds: number[] = [];
