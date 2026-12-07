@@ -9,6 +9,12 @@ import {
   PlusSquare,
   Flame,
   Users,
+  BarChart3,
+  Award,
+  Sparkles,
+  ChevronDown,
+  ChevronRight,
+  ShieldCheck,
 } from "lucide-react";
 
 interface GapRule {
@@ -100,7 +106,81 @@ function heatCellClass(val: number): string {
   return "bg-emerald-100 text-emerald-900 font-semibold";
 }
 
+interface QuestionPerfItem {
+  id: number;
+  short_code: string;
+  subject_id: number;
+  subject_name: string;
+  topic_name: string;
+  question_type: "single" | "multiple" | "blank";
+  difficulty: "easy" | "medium" | "hard";
+  review_status: string;
+  is_locked: boolean;
+  stem: string;
+  content_version: number;
+  sample_count: number;
+  avg_score_rate_pct: number | null;
+  full_correct_rate_pct: number | null;
+  partial_rate_pct: number | null;
+  avg_elapsed_seconds: number | null;
+  disputed_count: number;
+  suggested_difficulty: "easy" | "medium" | "hard" | null;
+  reason: string | null;
+  suspect_wrong_key: boolean;
+  multi_partial_warn: boolean;
+}
+
+interface TeacherPerfItem {
+  user_id: number;
+  username: string;
+  display_name: string;
+  role: string;
+  role_label: string;
+  is_active: boolean;
+  clean_blind_count: number;
+  blind_avg_score_pct: number | null;
+  blind_avg_seconds: number | null;
+  exempted_count: number;
+  pilot_completed_runs: number;
+  pilot_avg_score: number | null;
+  pilot_pass_rate_pct: number | null;
+  pilot_clean_q_count: number;
+  pilot_clean_score_pct: number | null;
+  overall_clean_attempts: number;
+  overall_score_pct: number | null;
+  dispute_flags_total: number;
+  confirmed_revisions_caught: number;
+  by_subject: Array<{
+    subject_id: number;
+    subject_name: string;
+    attempts: number;
+    avg_score_pct: number;
+  }>;
+}
+
+interface PerformanceData {
+  thresholds: {
+    min_sample_size: number;
+    easy_rate_pct: number;
+    hard_rate_pct: number;
+    suspect_error_rate_pct: number;
+    multi_partial_warn_pct: number;
+  };
+  summary: {
+    tracked_questions: number;
+    questions_with_suggestion: number;
+    suspect_wrong_questions: number;
+    tracked_teachers: number;
+  };
+  question_stats: QuestionPerfItem[];
+  teacher_stats: TeacherPerfItem[];
+}
+
+const DIFF_ZH: Record<string, string> = { easy: "简单", medium: "普通", hard: "困难" };
+const TYPE_ZH: Record<string, string> = { single: "单选", multiple: "多选", blank: "填空" };
+
 export default function DashboardPage() {
+  const [dashTab, setDashTab] = useState<"gaps" | "questions" | "teachers">("gaps");
   const [multiplier, setMultiplier] = useState<number>(3);
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -108,6 +188,67 @@ export default function DashboardPage() {
   const [groupFilter, setGroupFilter] = useState<string>("ALL");
   const [subjectFilter, setSubjectFilter] = useState<string>("ALL");
   const [onlyNonZero, setOnlyNonZero] = useState<boolean>(false);
+
+  // Performance analytics state (super_admin only)
+  const [perf, setPerf] = useState<PerformanceData | null>(null);
+  const [perfLoading, setPerfLoading] = useState(false);
+  const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [perfSubjFilter, setPerfSubjFilter] = useState("ALL");
+  const [adoptingId, setAdoptingId] = useState<number | null>(null);
+  const [perfMsg, setPerfMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [expandedTeacherIds, setExpandedTeacherIds] = useState<number[]>([]);
+
+  async function loadPerformance() {
+    setPerfLoading(true);
+    try {
+      const res = await fetch("/api/dashboard/performance");
+      if (res.ok) {
+        const d: PerformanceData = await res.json();
+        setPerf(d);
+      }
+    } finally {
+      setPerfLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadPerformance();
+  }, []);
+
+  async function adoptDifficulty(q: QuestionPerfItem) {
+    if (!q.suggested_difficulty) return;
+    setAdoptingId(q.id);
+    setPerfMsg(null);
+    try {
+      const res = await fetch("/api/questions/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_difficulty",
+          question_ids: [q.id],
+          difficulty: q.suggested_difficulty,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "采纳失败");
+      if (d.skipped_locked > 0) {
+        setPerfMsg({
+          type: "err",
+          text: `${q.short_code} 当前已锁定，请先在题目详情页解锁后再调整难度`,
+        });
+      } else {
+        setPerfMsg({
+          type: "ok",
+          text: `已将 ${q.short_code} 难度调整为「${DIFF_ZH[q.suggested_difficulty]}」`,
+        });
+        await loadPerformance();
+      }
+    } catch (e) {
+      setPerfMsg({ type: "err", text: e instanceof Error ? e.message : "操作失败" });
+    } finally {
+      setAdoptingId(null);
+    }
+  }
 
   useEffect(() => {
     setLoading(true);
@@ -190,31 +331,78 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">库存缺口热力图与运营看板</h1>
+          <h1 className="text-xl font-semibold text-slate-900">运营看板与实测分析（仅超级管理员）</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            对照 5 套 KAAS 官方蓝图实时标红库存缺口，直接用于向各位讲师派单补题
+            库存缺口热力图、题目实测难度建议，以及基于盲做与考前试做的内部教师实测水平分析
           </p>
         </div>
-        <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-3 py-1.5 text-xs">
-          <span className="text-slate-600 font-medium">库存安全倍数：</span>
-          {[1.5, 3, 5].map((m) => (
-            <button
-              key={m}
-              onClick={() => setMultiplier(m)}
-              className={`px-2 py-1 rounded font-mono cursor-pointer ${
-                multiplier === m
-                  ? "bg-[#007a7c] text-white font-semibold"
-                  : "text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              {m}x
-            </button>
-          ))}
-        </div>
+        {dashTab === "gaps" && (
+          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-3 py-1.5 text-xs">
+            <span className="text-slate-600 font-medium">库存安全倍数：</span>
+            {[1.5, 3, 5].map((m) => (
+              <button
+                key={m}
+                onClick={() => setMultiplier(m)}
+                className={`px-2 py-1 rounded font-mono cursor-pointer ${
+                  multiplier === m
+                    ? "bg-[#007a7c] text-white font-semibold"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {m}x
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      {/* 3 大超级管理员分析视图切换 */}
+      <div className="flex items-center gap-2 border-b border-slate-200 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setDashTab("gaps")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
+            dashTab === "gaps"
+              ? "border-[#007a7c] text-[#007a7c]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" /> 库存缺口热力图
+        </button>
+        <button
+          type="button"
+          onClick={() => setDashTab("questions")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
+            dashTab === "questions"
+              ? "border-[#007a7c] text-[#007a7c]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          <Sparkles className="w-4 h-4" /> 题目实测与难度建议
+          {perf && perf.summary.questions_with_suggestion + perf.summary.suspect_wrong_questions > 0 && (
+            <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded-full bg-amber-100 text-amber-800 font-mono">
+              {perf.summary.questions_with_suggestion}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setDashTab("teachers")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
+            dashTab === "teachers"
+              ? "border-[#007a7c] text-[#007a7c]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          <Award className="w-4 h-4" /> 教师实测水平分析（私密）
+        </button>
+      </div>
+
+      {dashTab === "gaps" && (
+        <div className="space-y-6">
 
       {/* KPI 总览 */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -616,6 +804,397 @@ export default function DashboardPage() {
           </table>
         </div>
       </div>
+        </div>
+      )}
+
+      {/* Tab 2: 题目实测与难度建议 */}
+      {dashTab === "questions" && (
+        <div className="space-y-4">
+          {perf && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 text-xs text-slate-600 flex items-center justify-between flex-wrap gap-2">
+              <div>
+                当前阈值：最小有效样本 <b>{perf.thresholds.min_sample_size}</b> 人次 · 简单线{" "}
+                <b>≥{perf.thresholds.easy_rate_pct}%</b> · 困难线{" "}
+                <b>≤{perf.thresholds.hard_rate_pct}%</b> · 疑似错题红线{" "}
+                <b>&lt;{perf.thresholds.suspect_error_rate_pct}%</b>（仅统计当前最新内容版本且排除差评/标疑的争议样本）
+              </div>
+              <Link href="/admin/settings" className="text-[#007a7c] hover:underline font-medium">
+                去系统设置调整阈值 →
+              </Link>
+            </div>
+          )}
+
+          {perfMsg && (
+            <div
+              className={`rounded border px-4 py-2 text-xs ${
+                perfMsg.type === "ok"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  : "border-rose-300 bg-rose-50 text-rose-700"
+              }`}
+            >
+              {perfMsg.text}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <select
+                value={perfSubjFilter}
+                onChange={(e) => setPerfSubjFilter(e.target.value)}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
+              >
+                <option value="ALL">全部产品</option>
+                {Array.from(
+                  new Map(
+                    (perf?.question_stats || []).map((q) => [q.subject_id, q.subject_name])
+                  ).entries()
+                ).map(([sid, sName]) => (
+                  <option key={sid} value={String(sid)}>
+                    {sName}
+                  </option>
+                ))}
+              </select>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={onlyAlerts}
+                  onChange={(e) => setOnlyAlerts(e.target.checked)}
+                />
+                仅看有难度建议或质量预警的题目
+              </label>
+            </div>
+            <div className="text-slate-500">
+              已有实测作答记录题目：<b>{perf?.summary.tracked_questions ?? 0}</b> 道 · 触发难度建议：
+              <b className="text-amber-700">{perf?.summary.questions_with_suggestion ?? 0}</b> 道 · 疑似错题：
+              <b className="text-rose-600">{perf?.summary.suspect_wrong_questions ?? 0}</b> 道
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
+                <tr>
+                  <th className="px-3 py-2.5 w-32">短编号 / 版本</th>
+                  <th className="px-3 py-2.5">产品 / 题干摘要</th>
+                  <th className="px-3 py-2.5 w-20 text-center">当前难度</th>
+                  <th className="px-3 py-2.5 w-28 text-center">有效样本 / 争议</th>
+                  <th className="px-3 py-2.5 w-28 text-center">实测得分率</th>
+                  <th className="px-3 py-2.5 w-56">系统建议与预警</th>
+                  <th className="px-3 py-2.5 w-28 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {perfLoading && !perf ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                      正在汇总题目实测数据...
+                    </td>
+                  </tr>
+                ) : (
+                  (() => {
+                    const rows = (perf?.question_stats || []).filter((q) => {
+                      if (perfSubjFilter !== "ALL" && String(q.subject_id) !== perfSubjFilter)
+                        return false;
+                      if (
+                        onlyAlerts &&
+                        !q.suggested_difficulty &&
+                        !q.suspect_wrong_key &&
+                        !q.multi_partial_warn
+                      )
+                        return false;
+                      return true;
+                    });
+                    if (rows.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                            暂无符合条件的题目实测记录。待老师在「做题式众评（盲做）」或「考前试做」答题后将自动累计。
+                          </td>
+                        </tr>
+                      );
+                    }
+                    return rows.map((q) => (
+                      <tr key={q.id} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-mono">
+                          <Link
+                            href={`/questions/${q.id}`}
+                            className="font-semibold text-[#007a7c] hover:underline"
+                          >
+                            {q.short_code}
+                          </Link>
+                          <div className="text-[10px] text-slate-400">
+                            {TYPE_ZH[q.question_type]} · v{q.content_version}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="text-[11px] text-slate-500">
+                            {q.subject_name} / {q.topic_name}
+                          </div>
+                          <div className="text-slate-800 line-clamp-1 mt-0.5">{q.stem}</div>
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                            {DIFF_ZH[q.difficulty]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums">
+                          <b>{q.sample_count}</b> 人
+                          {q.disputed_count > 0 && (
+                            <span className="ml-1 text-rose-600" title="已自动排除的差评/标疑争议作答">
+                              ({q.disputed_count}疑)
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums">
+                          {q.avg_score_rate_pct !== null ? (
+                            <span
+                              className={
+                                q.suspect_wrong_key
+                                  ? "text-rose-600 font-bold"
+                                  : q.avg_score_rate_pct >= (perf?.thresholds.easy_rate_pct ?? 85)
+                                  ? "text-emerald-700 font-semibold"
+                                  : "text-slate-800 font-semibold"
+                              }
+                            >
+                              {q.avg_score_rate_pct}%
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                          {q.avg_elapsed_seconds !== null && (
+                            <div className="text-[10px] text-slate-400">均 {q.avg_elapsed_seconds}s</div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 space-y-1">
+                          {q.suspect_wrong_key && (
+                            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-medium mr-1">
+                              <AlertOctagon className="w-3 h-3" /> 疑似答案/题干有误
+                            </div>
+                          )}
+                          {q.multi_partial_warn && (
+                            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px] mr-1">
+                              <AlertTriangle className="w-3 h-3" /> 多选漏选集中
+                            </div>
+                          )}
+                          {q.suggested_difficulty ? (
+                            <div className="text-teal-800 font-medium">
+                              建议调为「{DIFF_ZH[q.suggested_difficulty]}」
+                            </div>
+                          ) : q.sample_count < (perf?.thresholds.min_sample_size ?? 5) ? (
+                            <span className="text-slate-400">
+                              样本积累中（需 ≥{perf?.thresholds.min_sample_size ?? 5} 人）
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700">当前难度合理</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          {q.suggested_difficulty ? (
+                            <button
+                              type="button"
+                              disabled={adoptingId === q.id}
+                              onClick={() => adoptDifficulty(q)}
+                              className="px-2.5 py-1 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                            >
+                              {adoptingId === q.id
+                                ? "处理中..."
+                                : `采纳为${DIFF_ZH[q.suggested_difficulty]}`}
+                            </button>
+                          ) : (
+                            <Link
+                              href={`/questions/${q.id}`}
+                              className="text-[#007a7c] hover:underline"
+                            >
+                              查看详情
+                            </Link>
+                          )}
+                        </td>
+                      </tr>
+                    ));
+                  })()
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: 教师实测水平分析（仅超管私密可见） */}
+      {dashTab === "teachers" && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs text-teal-900 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-[#007a7c] shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                仅超级管理员可见 · 公平统计原则（争议免责 + 修订自动平反）
+              </div>
+              <div className="text-teal-800/90">
+                1) 仅统计真实盲做（切换明答快审不计入）与已交卷的考前试做；2) 老师盲做/试做答错但提交了「不好」或「标疑」说明，或事后管理员确实修订了该题题干/选项/答案，均<b>自动免除错题扣分</b>，并记入正向的「纠错发现贡献」；3) 点击任意行可展开查看各产品线细分正确率，避免跨专业答题误判。
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
+                <tr>
+                  <th className="px-3 py-2.5">姓名 / 角色</th>
+                  <th className="px-3 py-2.5 text-center">有效盲做（题 / 得分率）</th>
+                  <th className="px-3 py-2.5 text-center">考前试做（卷 / 均分 / 及格率）</th>
+                  <th className="px-3 py-2.5 text-center">综合有效得分率</th>
+                  <th className="px-3 py-2.5 text-center">纠错贡献（标疑差评 / 推动修订）</th>
+                  <th className="px-3 py-2.5 text-center">免责平反题</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {perfLoading && !perf ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                      正在汇总教师实测水平数据...
+                    </td>
+                  </tr>
+                ) : (perf?.teacher_stats || []).length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                      暂无教师作答记录
+                    </td>
+                  </tr>
+                ) : (
+                  (perf?.teacher_stats || []).map((t) => {
+                    const expanded = expandedTeacherIds.includes(t.user_id);
+                    const toggle = () =>
+                      setExpandedTeacherIds((prev) =>
+                        prev.includes(t.user_id)
+                          ? prev.filter((id) => id !== t.user_id)
+                          : [...prev, t.user_id]
+                      );
+                    return (
+                      <tr key={t.user_id} className="hover:bg-slate-50/60 align-top">
+                        <td className="px-3 py-2.5">
+                          <button
+                            type="button"
+                            onClick={toggle}
+                            className="flex items-center gap-1.5 text-left cursor-pointer"
+                          >
+                            {t.by_subject.length > 0 ? (
+                              expanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#007a7c]" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                              )
+                            ) : (
+                              <span className="w-3.5 inline-block" />
+                            )}
+                            <div>
+                              <span className="font-semibold text-slate-900">{t.display_name}</span>
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                {t.role_label}
+                              </span>
+                              {!t.is_active && (
+                                <span className="ml-1 text-[10px] text-rose-500">(已停用)</span>
+                              )}
+                            </div>
+                          </button>
+                          {expanded && t.by_subject.length > 0 && (
+                            <div className="mt-2 ml-5 flex flex-wrap gap-1.5">
+                              {t.by_subject.map((sb) => (
+                                <span
+                                  key={sb.subject_id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] text-slate-700"
+                                >
+                                  <span>{sb.subject_name}</span>
+                                  <b
+                                    className={
+                                      sb.avg_score_pct >= 80
+                                        ? "text-emerald-700"
+                                        : sb.avg_score_pct < 60
+                                        ? "text-rose-600"
+                                        : "text-slate-900"
+                                    }
+                                  >
+                                    {sb.avg_score_pct}%
+                                  </b>
+                                  <span className="text-slate-400">({sb.attempts}题)</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums">
+                          {t.clean_blind_count > 0 ? (
+                            <>
+                              <b>{t.clean_blind_count}</b> 题 ·{" "}
+                              <span className="text-[#007a7c] font-semibold">
+                                {t.blind_avg_score_pct}%
+                              </span>
+                              {t.blind_avg_seconds !== null && (
+                                <div className="text-[10px] text-slate-400">
+                                  均 {t.blind_avg_seconds}s/题
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums">
+                          {t.pilot_completed_runs > 0 ? (
+                            <>
+                              <b>{t.pilot_completed_runs}</b> 卷 ·{" "}
+                              <span className="font-semibold text-emerald-700">
+                                {t.pilot_avg_score} 分
+                              </span>
+                              <div className="text-[10px] text-slate-500">
+                                及格率 {t.pilot_pass_rate_pct}%
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums">
+                          {t.overall_score_pct !== null ? (
+                            <span
+                              className={`text-sm font-bold ${
+                                t.overall_score_pct >= 80
+                                  ? "text-emerald-700"
+                                  : t.overall_score_pct < 60
+                                  ? "text-rose-600"
+                                  : "text-slate-800"
+                              }`}
+                            >
+                              {t.overall_score_pct}%
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums">
+                          {t.dispute_flags_total > 0 ? (
+                            <span>
+                              <b>{t.dispute_flags_total}</b> 次
+                              {t.confirmed_revisions_caught > 0 && (
+                                <span className="ml-1 text-emerald-700 font-semibold">
+                                  （{t.confirmed_revisions_caught} 题已采纳修订）
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-mono tabular-nums text-slate-600">
+                          {t.exempted_count}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

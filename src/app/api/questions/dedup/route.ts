@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { query } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
+import { hasAnyPermission } from "@/lib/permissions";
 import { normalizeStem } from "@/lib/normalize";
 import { runSemanticDedupJudge } from "@/lib/ai";
 
@@ -17,6 +18,9 @@ const dedupSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireApiUser();
   if (auth.error) return auth.error;
+  if (!hasAnyPermission(auth.user, ["question:create_own", "question:edit_any", "question:import"])) {
+    return NextResponse.json({ error: "当前角色无权使用题库查重接口" }, { status: 403 });
+  }
 
   try {
     const body = await req.json();

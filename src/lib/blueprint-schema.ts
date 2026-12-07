@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { autoBalanceScoresTo100, calcTotalPaperScore, round2 } from "./scoring";
 
 /** 最大余数法（Hamilton Method）：将整数 total 按 weights 精确分摊，和严格等于 total */
 export function allocateByWeights(total: number, weights: number[]): number[] {
@@ -124,6 +125,10 @@ const baseFields = {
   prefer_good_quality: z.boolean().default(true),
   avoid_recent_papers: z.number().int().min(0).max(20).default(2),
   export_as_indefinite: z.boolean().default(false),
+  score_single: z.number().min(0).max(100).optional(),
+  score_multiple: z.number().min(0).max(100).optional(),
+  score_blank: z.number().min(0).max(100).optional(),
+  pass_score: z.number().min(1).max(100).optional().default(60),
 };
 
 export const simpleBlueprintPayloadSchema = z
@@ -172,6 +177,10 @@ export interface NormalizedBlueprintData {
   target_easy: number;
   target_medium: number;
   target_hard: number;
+  score_single: number;
+  score_multiple: number;
+  score_blank: number;
+  pass_score: number;
   rules: Array<{
     display_label: string;
     subject_id: number;
@@ -190,6 +199,86 @@ export interface NormalizedBlueprintData {
 export function normalizeBlueprintPayload(
   parsed: z.infer<typeof blueprintPayloadSchema>
 ): { data?: NormalizedBlueprintData; error?: string } {
+  const resolveScoring = (
+    S: number,
+    M: number,
+    B: number
+  ): {
+    score_single: number;
+    score_multiple: number;
+    score_blank: number;
+    pass_score: number;
+    error?: string;
+  } => {
+    const passScore = round2(parsed.pass_score ?? 60);
+    const hasExplicitScore =
+      parsed.score_single !== undefined ||
+      parsed.score_multiple !== undefined ||
+      parsed.score_blank !== undefined;
+
+    if (hasExplicitScore) {
+      const s = round2(parsed.score_single ?? 1);
+      const m = round2(parsed.score_multiple ?? 2);
+      const b = round2(parsed.score_blank ?? 2);
+      if (S > 0 && s <= 0) {
+        return { score_single: s, score_multiple: m, score_blank: b, pass_score: passScore, error: "包含单选题时，单选单题分值必须大于 0" };
+      }
+      if (M > 0 && m <= 0) {
+        return { score_single: s, score_multiple: m, score_blank: b, pass_score: passScore, error: "包含多选题时，多选单题分值必须大于 0" };
+      }
+      if (M > 0 && Math.round(m * 100) % 2 !== 0) {
+        return {
+          score_single: s,
+          score_multiple: m,
+          score_blank: b,
+          pass_score: passScore,
+          error: "多选单题分值须为 0.02 分的整数倍（如 1 / 1.5 / 2 / 2.5），以保证少选精确得一半分",
+        };
+      }
+      if (B > 0 && b <= 0) {
+        return { score_single: s, score_multiple: m, score_blank: b, pass_score: passScore, error: "包含填空题时，填空单题分值必须大于 0" };
+      }
+      const total = calcTotalPaperScore(S, M, B, s, m, b);
+      if (Math.abs(total - 100) > 0.01) {
+        return {
+          score_single: s,
+          score_multiple: m,
+          score_blank: b,
+          pass_score: passScore,
+          error: `卷面满分必须等于 100 分，当前计算为 ${total} 分，请点击「自动配平 100 分」或调整分值`,
+        };
+      }
+      return { score_single: s, score_multiple: m, score_blank: b, pass_score: passScore };
+    }
+
+    // 未显式传分值时自动按规则配平至 100 分（40单+30多 -> 默认单1多2）
+    const bal = autoBalanceScoresTo100(S, M, B, { score_single: 1, score_multiple: 2, score_blank: 2 });
+    if (!bal.ok) {
+      return {
+        score_single: bal.score_single,
+        score_multiple: bal.score_multiple,
+        score_blank: bal.score_blank,
+        pass_score: passScore,
+        error: bal.note,
+      };
+    }
+    if (M > 0 && Math.round(bal.score_multiple * 100) % 2 !== 0) {
+      return {
+        score_single: bal.score_single,
+        score_multiple: bal.score_multiple,
+        score_blank: bal.score_blank,
+        pass_score: passScore,
+        error: "多选单题分值须为 0.02 分的整数倍，请微调题量或手动设定分值",
+      };
+    }
+    return {
+      score_single: bal.score_single,
+      score_multiple: bal.score_multiple,
+      score_blank: bal.score_blank,
+      pass_score: passScore,
+    };
+  };
+
   if ("topic_rules" in parsed) {
     const totalQ = parsed.target_single + parsed.target_multiple + parsed.target_blank;
     if (totalQ < parsed.topic_rules.length) {
@@ -197,6 +286,9 @@ export function normalizeBlueprintPayload(
         error: `整卷总题数（${totalQ}）不能少于考点行数（${parsed.topic_rules.length}），否则部分考点折算为 0 题`,
       };
     }
+
+    const scoring = resolveScoring(parsed.target_single, parsed.target_multiple, parsed.target_blank);
+    if (scoring.error) return { error: scoring.error };
 
     const [targetEasy, targetMedium, targetHard] = allocateByWeights(totalQ, [
       parsed.easy_pct,
@@ -238,6 +330,10 @@ export function normalizeBlueprintPayload(
         target_easy: targetEasy,
         target_medium: targetMedium,
         target_hard: targetHard,
+        score_single: scoring.score_single,
+        score_multiple: scoring.score_multiple,
+        score_blank: scoring.score_blank,
+        pass_score: scoring.pass_score,
         rules: parsed.topic_rules.map((r, idx) => ({
           display_label: r.display_label,
           subject_id: r.subject_id,
@@ -266,6 +362,9 @@ export function normalizeBlueprintPayload(
     { single: 0, multiple: 0, blank: 0, easy: 0, medium: 0, hard: 0 }
   );
 
+  const scoring = resolveScoring(totals.single, totals.multiple, totals.blank);
+  if (scoring.error) return { error: scoring.error };
+
   return {
     data: {
       code: parsed.code,
@@ -282,6 +381,10 @@ export function normalizeBlueprintPayload(
       target_easy: totals.easy,
       target_medium: totals.medium,
       target_hard: totals.hard,
+      score_single: scoring.score_single,
+      score_multiple: scoring.score_multiple,
+      score_blank: scoring.score_blank,
+      pass_score: scoring.pass_score,
       rules: parsed.rules,
     },
   };

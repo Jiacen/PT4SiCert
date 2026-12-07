@@ -4,6 +4,7 @@ import { query, withTransaction } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText, normalizeAnswer, normalizeStem } from "@/lib/normalize";
+import { computeDifficultySuggestion, getAnalyticsThresholds } from "@/lib/thresholds";
 
 const updateQuestionSchema = z.object({
   subject_id: z.number().int().positive(),
@@ -71,6 +72,7 @@ export async function GET(
     bad_count: number;
     quality_summary: string;
     exposure_count: number;
+    content_version: number;
     mutex_group_id: string | null;
     mutex_group_name: string | null;
     created_at: string;
@@ -97,7 +99,7 @@ export async function GET(
     return NextResponse.json({ error: "无权查看他人题目" }, { status: 403 });
   }
 
-  const [optRes, courseRes, logRes] = await Promise.all([
+  const [optRes, courseRes, logRes, perfRes, thresholds] = await Promise.all([
     query<{
       id: string;
       option_label: string;
@@ -132,7 +134,69 @@ export async function GET(
        LIMIT 30`,
       [qId]
     ),
+    query<{
+      sample_count: string;
+      avg_ratio: string | null;
+      full_cnt: string;
+      partial_cnt: string;
+      avg_sec: string | null;
+      disputed_cnt: string;
+    }>(
+      `WITH raw_attempts AS (
+         SELECT r.reviewer_id AS user_id, r.blind_score_ratio::float8 AS ratio, r.elapsed_seconds,
+                (r.vote = 'bad') AS is_disputed, r.updated_at AS ts
+         FROM question_reviews r
+         WHERE r.question_id = $1
+           AND r.question_content_version = $2
+           AND r.blind_answer IS NOT NULL
+           AND r.blind_score_ratio IS NOT NULL
+         UNION ALL
+         SELECT pr.tester_id AS user_id, a.score_ratio::float8 AS ratio, a.elapsed_seconds,
+                a.is_flagged AS is_disputed, COALESCE(a.answered_at, pr.completed_at, pr.created_at) AS ts
+         FROM paper_pilot_answers a
+         JOIN paper_pilot_runs pr ON pr.id = a.run_id
+         WHERE a.question_id = $1
+           AND a.question_content_version = $2
+           AND pr.status = 'completed'
+           AND a.score_ratio IS NOT NULL
+       ),
+       clean_per_user AS (
+         SELECT DISTINCT ON (user_id) user_id, ratio, elapsed_seconds
+         FROM raw_attempts
+         WHERE is_disputed = false
+         ORDER BY user_id, ts DESC
+       )
+       SELECT
+         (SELECT count(*) FROM clean_per_user)::text AS sample_count,
+         (SELECT avg(ratio) FROM clean_per_user)::text AS avg_ratio,
+         (SELECT count(*) FILTER (WHERE ratio >= 0.99) FROM clean_per_user)::text AS full_cnt,
+         (SELECT count(*) FILTER (WHERE ratio >= 0.49 AND ratio < 0.99) FROM clean_per_user)::text AS partial_cnt,
+         (SELECT avg(elapsed_seconds) FROM clean_per_user WHERE elapsed_seconds IS NOT NULL AND elapsed_seconds > 0)::text AS avg_sec,
+         (SELECT count(*) FROM raw_attempts WHERE is_disputed = true)::text AS disputed_cnt`,
+      [qId, row.content_version || 1]
+    ),
+    getAnalyticsThresholds(),
   ]);
+
+  const pRow = perfRes.rows[0];
+  const sampleCount = Number(pRow?.sample_count || 0);
+  const avgScoreRatePct =
+    pRow?.avg_ratio !== null && pRow?.avg_ratio !== undefined
+      ? Math.round(Number(pRow.avg_ratio) * 1000) / 10
+      : null;
+  const fullRatePct =
+    sampleCount > 0 ? Math.round((Number(pRow?.full_cnt || 0) * 1000) / sampleCount) / 10 : null;
+  const partialRatePct =
+    sampleCount > 0 ? Math.round((Number(pRow?.partial_cnt || 0) * 1000) / sampleCount) / 10 : null;
+  const suggestion = computeDifficultySuggestion(
+    row.difficulty,
+    row.question_type,
+    sampleCount,
+    avgScoreRatePct,
+    fullRatePct,
+    partialRatePct,
+    thresholds
+  );
 
   return NextResponse.json({
     question: {
@@ -141,6 +205,7 @@ export async function GET(
       subject_id: Number(row.subject_id),
       topic_id: Number(row.topic_id),
       author_id: Number(row.author_id),
+      content_version: Number(row.content_version || 1),
       mutex_group_id: row.mutex_group_id ? Number(row.mutex_group_id) : null,
       stem_media_ids: (row.stem_media_ids || []).map(Number),
       analysis_media_ids: (row.analysis_media_ids || []).map(Number),
@@ -155,6 +220,16 @@ export async function GET(
         title: c.title,
       })),
       audit_logs: logRes.rows.map((l) => ({ ...l, id: Number(l.id) })),
+      performance: {
+        sample_count: sampleCount,
+        avg_score_rate_pct: avgScoreRatePct,
+        full_correct_rate_pct: fullRatePct,
+        partial_rate_pct: partialRatePct,
+        avg_elapsed_seconds: pRow?.avg_sec ? Math.round(Number(pRow.avg_sec)) : null,
+        disputed_count: Number(pRow?.disputed_cnt || 0),
+        min_sample_size: thresholds.min_sample_size,
+        ...suggestion,
+      },
     },
   });
 }
@@ -178,18 +253,35 @@ export async function PATCH(
     is_locked: boolean;
     review_status: string;
     short_code: string;
-  }>(`SELECT id, author_id, is_locked, review_status, short_code FROM questions WHERE id = $1`, [qId]);
+    stem: string;
+    stem_media_ids: string[];
+    correct_answer: string;
+    question_type: string;
+    content_version: number;
+  }>(
+    `SELECT id, author_id, is_locked, review_status, short_code,
+            stem, stem_media_ids, correct_answer, question_type, content_version
+     FROM questions WHERE id = $1`,
+    [qId]
+  );
 
   if (existingRes.rows.length === 0) {
     return NextResponse.json({ error: "题目不存在" }, { status: 404 });
   }
   const existing = existingRes.rows[0];
   const isOwner = Number(existing.author_id) === auth.user.id;
+  const isEditorAdmin = hasPermission(auth.user, "question:edit_any");
   const canEdit =
-    hasPermission(auth.user, "question:edit_any") ||
+    isEditorAdmin ||
     (isOwner && hasPermission(auth.user, "question:create_own"));
   if (!canEdit) {
     return NextResponse.json({ error: "无权修改题目" }, { status: 403 });
+  }
+  if (!isEditorAdmin && existing.review_status === "retired") {
+    return NextResponse.json(
+      { error: "该题目已被停用，仅审核管理员或超级管理员可编辑或恢复" },
+      { status: 403 }
+    );
   }
   if (existing.is_locked) {
     return NextResponse.json(
@@ -253,21 +345,65 @@ export async function PATCH(
       }
     }
 
+    const canAdjudicate = hasPermission(auth.user, "review:adjudicate");
     let nextStatus = existing.review_status;
+    let autoRevertedToPending = false;
+
     if (d.review_status && d.review_status !== existing.review_status) {
       const allowed =
         d.review_status === "retired"
           ? hasPermission(auth.user, "question:lock_retire")
           : d.review_status === "draft" || d.review_status === "pending"
           ? true
-          : hasPermission(auth.user, "review:adjudicate");
+          : canAdjudicate;
       if (!allowed) {
         return NextResponse.json({ error: "无权直接更改为该审核状态" }, { status: 403 });
       }
       nextStatus = d.review_status;
     }
 
+    // 规则 A：出题老师修改自己「已审核」的未锁定题时，自动退回待审核，防止绕过审核闭环
+    if (!isEditorAdmin && !canAdjudicate && existing.review_status === "approved" && nextStatus === "approved") {
+      nextStatus = "pending";
+      autoRevertedToPending = true;
+    }
+
+    // 检测题目实质性内容（题干 / 题干配图 / 题型 / 选项 / 正确答案）是否变化，变化则 content_version + 1
+    const oldOptsRes = await query<{ option_label: string; option_text: string; media_id: string | null }>(
+      `SELECT option_label, option_text, media_id FROM question_options WHERE question_id = $1 ORDER BY option_label ASC`,
+      [qId]
+    );
+    const oldOptSig = JSON.stringify(
+      oldOptsRes.rows.map((o) => [o.option_label, o.option_text, o.media_id ? Number(o.media_id) : null])
+    );
+    const newOptSig = JSON.stringify(
+      (d.question_type === "blank" ? [] : effectiveOptions)
+        .slice()
+        .sort((a, b) => a.option_label.localeCompare(b.option_label))
+        .map((o) => [o.option_label, o.option_text, o.media_id])
+    );
+    const oldStemMediaSig = JSON.stringify((existing.stem_media_ids || []).map(Number));
+    const newStemMediaSig = JSON.stringify(d.stem_media_ids.map(Number));
+    const substantiveChanged =
+      existing.stem !== cleanedStem ||
+      existing.correct_answer !== normAns ||
+      existing.question_type !== d.question_type ||
+      oldStemMediaSig !== newStemMediaSig ||
+      oldOptSig !== newOptSig;
+    const nextContentVersion = Number(existing.content_version || 1) + (substantiveChanged ? 1 : 0);
+
     await withTransaction(async (client) => {
+      const locked = await client.query<{ content_version: number }>(
+        `SELECT content_version FROM questions WHERE id = $1 FOR UPDATE`,
+        [qId]
+      );
+      if (
+        locked.rows.length === 0 ||
+        Number(locked.rows[0].content_version || 1) !== Number(existing.content_version || 1)
+      ) {
+        throw Object.assign(new Error("题目刚被他人更新，请刷新页面后重新编辑"), { status: 409 });
+      }
+
       await client.query(
         `UPDATE questions
          SET subject_id = $1,
@@ -284,9 +420,10 @@ export async function PATCH(
              external_author_name = $12,
              mutex_group_id = $13,
              review_status = $14,
+             content_version = $15,
              updated_at = now(),
-             updated_by = $15
-         WHERE id = $16`,
+             updated_by = $16
+         WHERE id = $17`,
         [
           d.subject_id,
           d.topic_id,
@@ -302,6 +439,7 @@ export async function PATCH(
           cleanText(d.external_author_name),
           d.mutex_group_id ?? null,
           nextStatus,
+          nextContentVersion,
           auth.user.id,
           qId,
         ]
@@ -331,15 +469,27 @@ export async function PATCH(
         );
       }
 
+      const editSummary = `编辑题目 ${existing.short_code}${
+        substantiveChanged ? `（内容版本 v${nextContentVersion}）` : ""
+      }${autoRevertedToPending ? "；作者修改已审核题，自动退回待审核" : ""}`;
       await client.query(
         `INSERT INTO question_audit_logs (question_id, actor_id, action, summary)
          VALUES ($1, $2, 'edit', $3)`,
-        [qId, auth.user.id, `编辑题目 ${existing.short_code}`]
+        [qId, auth.user.id, editSummary]
       );
     });
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({
+      ok: true,
+      review_status: nextStatus,
+      content_version: nextContentVersion,
+      auto_reverted_to_pending: autoRevertedToPending,
+    });
   } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status) {
+      return NextResponse.json({ error: (err as Error).message }, { status });
+    }
     console.error("Update question error:", err);
     return NextResponse.json({ error: "保存题目失败" }, { status: 500 });
   }

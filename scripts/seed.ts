@@ -487,7 +487,13 @@ async function main() {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("缺少环境变量 DATABASE_URL");
 
-  const initialPassword = process.env.INITIAL_ADMIN_PASSWORD || "ChangeMe@2026";
+  const rawInitPwd = (process.env.INITIAL_ADMIN_PASSWORD || "").trim();
+  const forbiddenPlaceholders = new Set([
+    "ChangeMe@2026",
+    "REPLACE_WITH_STRONG_PASSWORD",
+    "admin123",
+    "123456",
+  ]);
   if (SUBJECTS.length !== 33) {
     throw new Error(`产品/技术对象数量应为 33，实际为 ${SUBJECTS.length}`);
   }
@@ -515,16 +521,28 @@ async function main() {
   try {
     await client.query("BEGIN");
 
-    // 1. 初始超级管理员
-    const passwordHash = hashPassword(initialPassword);
-    const adminRes = await client.query<{ id: string }>(
-      `INSERT INTO users (username, display_name, email, password_hash, is_super_admin, permissions, is_active)
-       VALUES ('admin', '系统管理员', 'admin@sicert.local', $1, true, $2, true)
-       ON CONFLICT (username) DO UPDATE SET updated_at = users.updated_at
-       RETURNING id`,
-      [passwordHash, ALL_PERMISSION_KEYS]
+    // 1. 初始超级管理员（拒绝弱口令或示例口令；若 admin 已存在则跳过口令创建，避免覆盖线上已改密码）
+    const existingAdmin = await client.query<{ id: string }>(
+      `SELECT id FROM users WHERE username = 'admin' LIMIT 1`
     );
-    const adminId = Number(adminRes.rows[0].id);
+    let adminId: number;
+    if (existingAdmin.rows.length > 0) {
+      adminId = Number(existingAdmin.rows[0].id);
+    } else {
+      if (!rawInitPwd || rawInitPwd.length < 8 || forbiddenPlaceholders.has(rawInitPwd)) {
+        throw new Error(
+          "初始化超级管理员必须在环境变量中设置强口令 INITIAL_ADMIN_PASSWORD（至少 8 位且不可使用示例口令）"
+        );
+      }
+      const passwordHash = hashPassword(rawInitPwd);
+      const adminRes = await client.query<{ id: string }>(
+        `INSERT INTO users (username, display_name, email, password_hash, is_super_admin, permissions, is_active)
+         VALUES ('admin', '系统管理员', 'admin@sicert.local', $1, true, $2, true)
+         RETURNING id`,
+        [passwordHash, ALL_PERMISSION_KEYS]
+      );
+      adminId = Number(adminRes.rows[0].id);
+    }
 
     // 2. 7 个界面展示分组（批量 UNNEST）
     const groupIdByName = new Map<string, number>();
@@ -654,9 +672,10 @@ async function main() {
              code, name, description, total_questions,
              target_single, target_multiple, target_blank,
              target_easy, target_medium, target_hard,
+             score_single, score_multiple, score_blank, pass_score,
              prefer_good_quality, avoid_recent_papers, export_as_indefinite,
              is_preset, is_active, tags, is_archived, created_by
-           ) VALUES ($1,$2,$3,70,40,30,0,35,23,12,true,2,false,true,true,ARRAY['KAAS']::text[],false,$4)
+           ) VALUES ($1,$2,$3,70,40,30,0,35,23,12,1,2,2,60,true,2,false,true,true,ARRAY['KAAS']::text[],false,$4)
            RETURNING id`,
           [bp.code, bp.name, bp.description, adminId]
         );

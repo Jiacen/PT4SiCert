@@ -36,12 +36,21 @@ export async function PATCH(
     const d = parsed.data;
 
     await withTransaction(async (client) => {
-      const existing = await client.query<{ name: string }>(
-        `SELECT name FROM mutex_groups WHERE id = $1`,
+      const existing = await client.query<{ name: string; created_by: string | null }>(
+        `SELECT name, created_by FROM mutex_groups WHERE id = $1`,
         [gid]
       );
       if (existing.rows.length === 0) {
         throw Object.assign(new Error("互斥变式组不存在"), { status: 404 });
+      }
+      if (
+        (d.name !== undefined || d.notes !== undefined) &&
+        !hasPermission(auth.user, "question:edit_any") &&
+        Number(existing.rows[0].created_by || 0) !== auth.user.id
+      ) {
+        throw Object.assign(new Error("仅创建人或审核管理员可修改该互斥变式组名称与备注"), {
+          status: 403,
+        });
       }
       const groupName = d.name ?? existing.rows[0].name;
 

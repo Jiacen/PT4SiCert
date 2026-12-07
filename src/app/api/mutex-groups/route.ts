@@ -14,6 +14,9 @@ const createGroupSchema = z.object({
 export async function GET(req: NextRequest) {
   const auth = await requireApiUser();
   if (auth.error) return auth.error;
+  if (!hasPermission(auth.user, "question:view_all")) {
+    return NextResponse.json({ error: "当前角色无权查看互斥变式组" }, { status: 403 });
+  }
 
   const { searchParams } = new URL(req.url);
   const subjectId = Number(searchParams.get("subject_id") || 0);

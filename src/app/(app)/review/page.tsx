@@ -41,6 +41,7 @@ interface ReviewQuestion {
   neutral_count: number;
   bad_count: number;
   quality_summary: string;
+  content_version?: number;
   author_name: string;
   my_vote: string | null;
   my_comment: string | null;
@@ -234,6 +235,7 @@ export default function CrowdReviewPage() {
           comment: comment.trim(),
           blind_answer: blindMode && userBlindAnswer ? userBlindAnswer : null,
           is_blind_correct: isBlindCorrect,
+          question_content_version: current.content_version,
           elapsed_seconds: sec,
           adjudicate_action: adjudicateAction,
           suggested_difficulty:
@@ -566,6 +568,12 @@ export default function CrowdReviewPage() {
                   <span className="font-semibold text-slate-900">答案解析：</span>
                   {current.analysis || "（暂无解析）"}
                 </div>
+
+                {isBlindCorrect === false && (
+                  <div className="rounded border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-[11px] text-amber-900">
+                    若认为本题题干、选项或标准答案有误，请点击下方「不好」并写明原因——争议纠错样本不计入个人错题统计；若后续管理员修订了题干或答案也会自动平反。
+                  </div>
+                )}
 
                 {current.analysis_media_ids.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1">

@@ -171,6 +171,7 @@ export function getDefaultHomePath(
 ): string {
   if (!user) return "/login";
   const role = getUserRole(user);
+  if (role === "super_admin") return "/dashboard";
   if (role === "reviewer") return "/review";
   return "/questions";
 }

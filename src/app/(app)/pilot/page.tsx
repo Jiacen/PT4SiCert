@@ -15,6 +15,10 @@ interface PilotRunRow {
   correct_count: number;
   total_count: number;
   flagged_count: number;
+  obtained_score: number;
+  max_score: number;
+  pass_score: number;
+  is_passed: boolean | null;
   answered_count: number;
   is_mine: boolean;
   created_at: string;
@@ -83,8 +87,22 @@ export default function PilotListPage() {
                     </td>
                     <td className="px-3 py-3 text-center font-mono tabular-nums">
                       {r.status === "completed" ? (
-                        <span>
-                          <b>{pct}%</b> · 标疑 {r.flagged_count}
+                        <span className="inline-flex items-center gap-1.5">
+                          <b className={r.is_passed === false ? "text-rose-600" : "text-emerald-700"}>
+                            {r.obtained_score}/{r.max_score}分
+                          </b>
+                          {r.is_passed !== null && (
+                            <span
+                              className={`text-[10px] px-1 py-0.5 rounded border ${
+                                r.is_passed
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-rose-50 text-rose-700 border-rose-200"
+                              }`}
+                            >
+                              {r.is_passed ? "及格" : "未及格"}
+                            </span>
+                          )}
+                          <span className="text-slate-500">· 标疑 {r.flagged_count}</span>
                         </span>
                       ) : (
                         "—"

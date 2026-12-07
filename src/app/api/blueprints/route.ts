@@ -28,6 +28,10 @@ export async function GET() {
       target_easy: number;
       target_medium: number;
       target_hard: number;
+      score_single: string;
+      score_multiple: string;
+      score_blank: string;
+      pass_score: string;
       prefer_good_quality: boolean;
       avoid_recent_papers: number;
       export_as_indefinite: boolean;
@@ -40,6 +44,7 @@ export async function GET() {
       `SELECT id, code, name, description, total_questions,
               target_single, target_multiple, target_blank,
               target_easy, target_medium, target_hard,
+              score_single, score_multiple, score_blank, pass_score,
               prefer_good_quality, avoid_recent_papers, export_as_indefinite,
               is_preset, is_active, is_archived, tags, updated_at
        FROM exam_blueprints
@@ -184,6 +189,10 @@ export async function GET() {
     return {
       ...bp,
       id: bpId,
+      score_single: Number(bp.score_single ?? 1),
+      score_multiple: Number(bp.score_multiple ?? 2),
+      score_blank: Number(bp.score_blank ?? 2),
+      pass_score: Number(bp.pass_score ?? 60),
       tags: bp.tags || [],
       is_archived: Boolean(bp.is_archived),
       easy_pct: easyPct,
@@ -231,9 +240,10 @@ export async function POST(req: NextRequest) {
            code, name, description, total_questions,
            target_single, target_multiple, target_blank,
            target_easy, target_medium, target_hard,
+           score_single, score_multiple, score_blank, pass_score,
            prefer_good_quality, avoid_recent_papers, export_as_indefinite,
            is_preset, is_active, tags, is_archived, created_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,false,true,$14::text[],false,$15)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,true,$18::text[],false,$19)
          RETURNING id`,
         [
           d.code,
@@ -246,6 +256,10 @@ export async function POST(req: NextRequest) {
           d.target_easy,
           d.target_medium,
           d.target_hard,
+          d.score_single,
+          d.score_multiple,
+          d.score_blank,
+          d.pass_score,
           d.prefer_good_quality,
           d.avoid_recent_papers,
           d.export_as_indefinite,

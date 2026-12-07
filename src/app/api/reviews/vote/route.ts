@@ -4,6 +4,8 @@ import { withTransaction } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText } from "@/lib/normalize";
+import { gradeAnswer } from "@/lib/scoring";
+import { computeQualitySummary, getAnalyticsThresholds } from "@/lib/thresholds";
 
 const DIFF_ZH: Record<string, string> = {
   easy: "简单",
@@ -17,6 +19,7 @@ const voteSchema = z.object({
   comment: z.string().max(1000).optional().default(""),
   blind_answer: z.string().max(500).nullable().optional(),
   is_blind_correct: z.boolean().nullable().optional(),
+  question_content_version: z.number().int().positive().optional(),
   elapsed_seconds: z.number().int().min(0).max(7200).nullable().optional(),
   adjudicate_action: z.enum(["none", "approve", "send_back"]).optional().default("none"),
   suggested_difficulty: z.enum(["easy", "medium", "hard"]).nullable().optional(),
@@ -60,11 +63,16 @@ export async function POST(req: NextRequest) {
       const qCheck = await client.query<{
         id: string;
         short_code: string;
+        author_id: string;
+        question_type: "single" | "multiple" | "blank";
+        correct_answer: string;
         review_status: string;
         difficulty: "easy" | "medium" | "hard";
         is_locked: boolean;
+        content_version: number;
       }>(
-        `SELECT id, short_code, review_status, difficulty, is_locked
+        `SELECT id, short_code, author_id, question_type, correct_answer,
+                review_status, difficulty, is_locked, content_version
          FROM questions
          WHERE id = $1
          FOR UPDATE`,
@@ -74,6 +82,33 @@ export async function POST(req: NextRequest) {
         throw Object.assign(new Error("题目不存在"), { status: 404 });
       }
       const q = qCheck.rows[0];
+      if (Number(q.author_id) === auth.user.id) {
+        throw Object.assign(
+          new Error("不能对自己提交的题目进行众评投票，本人题目初始保持中立，需由其他老师评审"),
+          { status: 403 }
+        );
+      }
+
+      // 服务端独立判分盲做答案（绝不信任前端传入的 is_blind_correct；仅空白字符串视为未盲做）
+      const cleanBlindAns = d.blind_answer?.trim() || null;
+      if (
+        cleanBlindAns &&
+        d.question_content_version !== undefined &&
+        d.question_content_version !== Number(q.content_version || 1)
+      ) {
+        throw Object.assign(new Error("题目内容刚被修订，请刷新审阅队列后重新作答"), {
+          status: 409,
+        });
+      }
+      let serverBlindCorrect: boolean | null = null;
+      let serverBlindRatio: number | null = null;
+      if (cleanBlindAns) {
+        const graded = gradeAnswer(q.question_type, cleanBlindAns, q.correct_answer, 1);
+        serverBlindCorrect = graded.isCorrect;
+        serverBlindRatio = graded.scoreRatio;
+      }
+
+      const thresholds = await getAnalyticsThresholds(client);
 
       // 难度校正（有终审/改题权限且未锁定则直接更新）vs 难度建议（普通老师只记入意见）
       let nextDifficulty = q.difficulty;
@@ -96,14 +131,20 @@ export async function POST(req: NextRequest) {
       await client.query(
         `INSERT INTO question_reviews (
            question_id, reviewer_id, vote, comment,
-           blind_answer, is_blind_correct, elapsed_seconds,
+           blind_answer, is_blind_correct, blind_score_ratio,
+           question_content_version, elapsed_seconds,
            is_dispute_resolved, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, false, now())
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, now())
          ON CONFLICT (question_id, reviewer_id) DO UPDATE
            SET vote = EXCLUDED.vote,
                comment = EXCLUDED.comment,
                blind_answer = COALESCE(EXCLUDED.blind_answer, question_reviews.blind_answer),
                is_blind_correct = COALESCE(EXCLUDED.is_blind_correct, question_reviews.is_blind_correct),
+               blind_score_ratio = COALESCE(EXCLUDED.blind_score_ratio, question_reviews.blind_score_ratio),
+               question_content_version = CASE
+                 WHEN EXCLUDED.blind_answer IS NOT NULL THEN EXCLUDED.question_content_version
+                 ELSE question_reviews.question_content_version
+               END,
                elapsed_seconds = COALESCE(EXCLUDED.elapsed_seconds, question_reviews.elapsed_seconds),
                is_dispute_resolved = CASE WHEN EXCLUDED.vote = 'bad' THEN false ELSE true END,
                updated_at = now()`,
@@ -112,8 +153,10 @@ export async function POST(req: NextRequest) {
           auth.user.id,
           d.vote,
           effectiveComment,
-          d.blind_answer ?? null,
-          d.is_blind_correct ?? null,
+          cleanBlindAns,
+          serverBlindCorrect,
+          serverBlindRatio,
+          Number(q.content_version || 1),
           d.elapsed_seconds ?? null,
         ]
       );
@@ -159,11 +202,13 @@ export async function POST(req: NextRequest) {
         hasUnresolvedDispute = false;
       }
 
-      const qualitySummary: "good" | "neutral" | "bad" = hasUnresolvedDispute
-        ? "bad"
-        : goodCount > badCount
-        ? "good"
-        : "neutral";
+      const qualitySummary = computeQualitySummary(
+        goodCount,
+        neutralCount,
+        badCount,
+        hasUnresolvedDispute ? 1 : 0,
+        thresholds
+      );
 
       await client.query(
         `UPDATE questions

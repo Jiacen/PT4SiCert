@@ -42,6 +42,10 @@ interface PilotRun {
   correct_count: number;
   total_count: number;
   flagged_count: number;
+  obtained_score: number;
+  max_score: number;
+  pass_score: number;
+  is_passed: boolean | null;
   completed_at: string | null;
 }
 
@@ -93,7 +97,7 @@ export default function PaperDetailPage() {
   const paperId = Number(params.id);
 
   const [data, setData] = useState<PaperDetailResponse | null>(null);
-  const [users, setUsers] = useState<Array<{ id: number; display_name: string; username: string }>>([]);
+  const [users, setUsers] = useState<Array<{ id: number; display_name: string; username?: string }>>([]);
   const [canExport, setCanExport] = useState(false);
   const [testerId, setTesterId] = useState<number>(0);
   const [loading, setLoading] = useState(true);
@@ -339,7 +343,7 @@ export default function PaperDetailPage() {
             >
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.display_name} (@{u.username})
+                  {u.display_name}
                 </option>
               ))}
             </select>
@@ -373,7 +377,13 @@ export default function PaperDetailPage() {
                     </div>
                     {run.status === "completed" && (
                       <div className="text-slate-600 mt-1 space-x-3 tabular-nums">
-                        <span>得分率：<b>{scorePct}%</b> ({run.correct_count}/{run.total_count})</span>
+                        <span>
+                          得分：
+                          <b className={run.is_passed === false ? "text-rose-600" : "text-emerald-700"}>
+                            {run.obtained_score ?? 0}/{run.max_score ?? 100}分
+                          </b>{" "}
+                          (全对 {run.correct_count}/{run.total_count} · {scorePct}%)
+                        </span>
                         <span>总用时：{Math.round((run.total_seconds || 0) / 60)} 分钟</span>
                         <span className={run.flagged_count > 0 ? "text-rose-600 font-semibold" : ""}>
                           标疑：{run.flagged_count} 题

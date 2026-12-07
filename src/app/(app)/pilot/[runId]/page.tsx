@@ -27,6 +27,9 @@ interface PilotItem {
   options: Array<{ option_label: string; option_text: string; media_id: number | null }>;
   submitted_answer: string;
   is_correct: boolean | null;
+  earned_score: number | null;
+  max_score: number;
+  score_ratio: number | null;
   correct_answer: string | null;
   analysis: string | null;
   elapsed_seconds: number | null;
@@ -46,6 +49,13 @@ interface PilotRunDetail {
     correct_count: number;
     total_count: number;
     flagged_count: number;
+    obtained_score: number;
+    max_score: number;
+    pass_score: number;
+    is_passed: boolean | null;
+    score_single: number;
+    score_multiple: number;
+    score_blank: number;
     is_tester: boolean;
   };
   items: PilotItem[];
@@ -86,8 +96,23 @@ export default function PilotRunnerPage() {
   // Completed => Health Report View
   if (run.status === "completed") {
     const scorePct =
-      run.total_count > 0 ? Math.round((run.correct_count / run.total_count) * 100) : 0;
+      run.max_score > 0
+        ? Math.round((run.obtained_score / run.max_score) * 100)
+        : run.total_count > 0
+        ? Math.round((run.correct_count / run.total_count) * 100)
+        : 0;
     const flagged = items.filter((i) => i.is_flagged);
+    const partialCount = items.filter(
+      (i) => i.score_ratio !== null && i.score_ratio > 0 && i.score_ratio < 1
+    ).length;
+    const singleItems = items.filter((i) => i.question_type === "single");
+    const multipleItems = items.filter((i) => i.question_type === "multiple");
+    const blankItems = items.filter((i) => i.question_type === "blank");
+    const sumEarned = (list: PilotItem[]) =>
+      Math.round(list.reduce((s, it) => s + (it.earned_score ?? 0), 0) * 100) / 100;
+    const sumMax = (list: PilotItem[]) =>
+      Math.round(list.reduce((s, it) => s + (it.max_score ?? 0), 0) * 100) / 100;
+
     return (
       <div className="space-y-5 max-w-5xl mx-auto">
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -99,17 +124,50 @@ export default function PilotRunnerPage() {
               试卷健康报告 · {run.paper_code}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              {run.paper_title} · 试做人：{run.tester_name}
+              {run.paper_title} · 试做人：{run.tester_name} · 评分规则：单选 {run.score_single} 分 / 多选 {run.score_multiple} 分（少选得 {Math.round((run.score_multiple / 2) * 100) / 100} 分，错/多选 0 分）· 及格线 {run.pass_score} 分
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">专家试做得分率</div>
-            <div className="text-2xl font-bold text-emerald-700 mt-1 tabular-nums">{scorePct}%</div>
+            <div className="text-xs text-slate-500 flex items-center justify-between">
+              <span>专家试做实得总分</span>
+              {run.is_passed !== null && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                    run.is_passed
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-rose-50 text-rose-700 border-rose-200"
+                  }`}
+                >
+                  {run.is_passed ? "及格" : "未及格"}
+                </span>
+              )}
+            </div>
+            <div
+              className={`text-2xl font-bold mt-1 tabular-nums ${
+                run.is_passed === false ? "text-rose-600" : "text-emerald-700"
+              }`}
+            >
+              {run.obtained_score} <span className="text-sm font-normal text-slate-400">/ {run.max_score} 分</span>
+            </div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              答对 {run.correct_count} / {run.total_count} 题
+              全对 {run.correct_count} 题{partialCount > 0 ? ` · 少选半对 ${partialCount} 题` : ""} / 共 {run.total_count} 题（{scorePct}%）
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-lg p-4">
+            <div className="text-xs text-slate-500">分题型得分拆解</div>
+            <div className="mt-1.5 space-y-0.5 text-xs text-slate-700 tabular-nums">
+              {singleItems.length > 0 && (
+                <div>单选：<b>{sumEarned(singleItems)}</b> / {sumMax(singleItems)} 分</div>
+              )}
+              {multipleItems.length > 0 && (
+                <div>多选：<b>{sumEarned(multipleItems)}</b> / {sumMax(multipleItems)} 分</div>
+              )}
+              {blankItems.length > 0 && (
+                <div>填空：<b>{sumEarned(blankItems)}</b> / {sumMax(blankItems)} 分</div>
+              )}
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -118,7 +176,7 @@ export default function PilotRunnerPage() {
               {Math.max(1, Math.round((run.total_seconds || 0) / 60))} 分钟
             </div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              约 {run.total_seconds || 0} 秒
+              平均每题 {run.total_count > 0 ? Math.round((run.total_seconds || 0) / run.total_count) : 0} 秒
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -127,13 +185,7 @@ export default function PilotRunnerPage() {
               {flagged.length}
             </div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              {flagged.length === 0 ? "无标疑，可锁定导出" : "请复核标疑题或单题换题"}
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">平均每题用时</div>
-            <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-              {run.total_count > 0 ? Math.round((run.total_seconds || 0) / run.total_count) : 0} 秒
+              {flagged.length === 0 ? "无标疑，可锁定导出" : "已标疑题不计入老师后台错题扣分"}
             </div>
           </div>
         </div>
@@ -178,30 +230,50 @@ export default function PilotRunnerPage() {
                 <th className="px-3 py-2 w-32">短编号</th>
                 <th className="px-3 py-2">题干摘要</th>
                 <th className="px-3 py-2 w-24">作答 / 正解</th>
-                <th className="px-3 py-2 w-16 text-center">结果</th>
+                <th className="px-3 py-2 w-28 text-center">得分 / 结果</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {items.map((it) => (
-                <tr key={it.question_id} className={it.is_flagged ? "bg-rose-50/40" : ""}>
-                  <td className="px-3 py-2 font-mono">{it.seq_no}</td>
-                  <td className="px-3 py-2 font-mono text-[#007a7c]">{it.short_code}</td>
-                  <td className="px-3 py-2 text-slate-800 line-clamp-1">{it.stem}</td>
-                  <td className="px-3 py-2 font-mono">
-                    <span className={it.is_correct ? "text-emerald-700" : "text-rose-600 font-bold"}>
-                      {it.submitted_answer || "空"}
-                    </span>{" "}
-                    / <span className="text-slate-600">{it.correct_answer}</span>
-                  </td>
-                  <td className="px-3 py-2 text-center">
-                    {it.is_correct ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 inline" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-rose-600 inline" />
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {items.map((it) => {
+                const isPartial =
+                  it.score_ratio !== null && it.score_ratio > 0 && it.score_ratio < 1;
+                return (
+                  <tr key={it.question_id} className={it.is_flagged ? "bg-rose-50/40" : ""}>
+                    <td className="px-3 py-2 font-mono">{it.seq_no}</td>
+                    <td className="px-3 py-2 font-mono text-[#007a7c]">{it.short_code}</td>
+                    <td className="px-3 py-2 text-slate-800 line-clamp-1">{it.stem}</td>
+                    <td className="px-3 py-2 font-mono">
+                      <span
+                        className={
+                          it.is_correct
+                            ? "text-emerald-700"
+                            : isPartial
+                            ? "text-amber-700 font-semibold"
+                            : "text-rose-600 font-bold"
+                        }
+                      >
+                        {it.submitted_answer || "空"}
+                      </span>{" "}
+                      / <span className="text-slate-600">{it.correct_answer}</span>
+                    </td>
+                    <td className="px-3 py-2 text-center font-mono tabular-nums">
+                      {it.is_correct ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> +{it.earned_score ?? it.max_score}
+                        </span>
+                      ) : isPartial ? (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px]">
+                          +{it.earned_score} 少选
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-rose-600">
+                          <XCircle className="w-3.5 h-3.5" /> 0/{it.max_score}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -305,7 +377,7 @@ export default function PilotRunnerPage() {
             考前试做验卷：{run.paper_code} — {run.paper_title}
           </div>
           <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            当前第 <b>{idx + 1}</b> / {items.length} 题 · 已作答 {answeredCount} 题
+            当前第 <b>{idx + 1}</b> / {items.length} 题 · 已作答 {answeredCount} 题 · 满分 {run.max_score} 分（及格 {run.pass_score} 分）
             {saving && <span className="ml-2 text-teal-600">保存中...</span>}
           </div>
         </div>
@@ -334,10 +406,10 @@ export default function PilotRunnerPage() {
               <span className="font-mono font-bold text-[#007a7c] text-sm">第 {cur.seq_no} 题</span>
               <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
                 {cur.question_type === "single"
-                  ? "单选题"
+                  ? `单选题 · ${cur.max_score} 分`
                   : cur.question_type === "multiple"
-                  ? "多选题"
-                  : "填空题"}
+                  ? `多选题 · ${cur.max_score} 分（少选得 ${Math.round((cur.max_score / 2) * 100) / 100} 分）`
+                  : `填空题 · ${cur.max_score} 分`}
               </span>
               <span>{cur.subject_name}</span>
             </div>

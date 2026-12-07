@@ -19,6 +19,7 @@ import {
   Tag,
 } from "lucide-react";
 import { allocateByWeights } from "@/lib/blueprint-schema";
+import { autoBalanceScoresTo100, calcTotalPaperScore, round2 } from "@/lib/scoring";
 
 interface BlueprintRule {
   id?: number;
@@ -49,6 +50,10 @@ interface Blueprint {
   target_easy: number;
   target_medium: number;
   target_hard: number;
+  score_single: number;
+  score_multiple: number;
+  score_blank: number;
+  pass_score: number;
   easy_pct: number;
   medium_pct: number;
   hard_pct: number;
@@ -114,6 +119,11 @@ export default function BlueprintsPage() {
   const [targetSingle, setTargetSingle] = useState(40);
   const [targetMultiple, setTargetMultiple] = useState(30);
   const [targetBlank, setTargetBlank] = useState(0);
+  const [scoreSingle, setScoreSingle] = useState(1);
+  const [scoreMultiple, setScoreMultiple] = useState(2);
+  const [scoreBlank, setScoreBlank] = useState(2);
+  const [passScore, setPassScore] = useState(60);
+  const [scoreHint, setScoreHint] = useState("");
   const [easyPct, setEasyPct] = useState(50);
   const [mediumPct, setMediumPct] = useState(33);
   const [hardPct, setHardPct] = useState(17);
@@ -194,6 +204,15 @@ export default function BlueprintsPage() {
   );
 
   const totalQuestionsPreview = targetSingle + targetMultiple + targetBlank;
+  const totalScorePreview = calcTotalPaperScore(
+    targetSingle,
+    targetMultiple,
+    targetBlank,
+    scoreSingle,
+    scoreMultiple,
+    scoreBlank
+  );
+  const scoreIsExact100 = Math.abs(totalScorePreview - 100) <= 0.01;
   const diffPctSum = easyPct + mediumPct + hardPct;
   const topicPctSum = topicRules.reduce((acc, r) => acc + (Number(r.weight_pct) || 0), 0);
 
@@ -232,6 +251,47 @@ export default function BlueprintsPage() {
     setTags((prev) => prev.filter((t) => t !== tagToRemove));
   }
 
+  function applyQuestionCounts(nextS: number, nextM: number, nextB: number) {
+    setTargetSingle(nextS);
+    setTargetMultiple(nextM);
+    setTargetBlank(nextB);
+    if (nextS + nextM + nextB <= 0) {
+      setScoreHint("");
+      return;
+    }
+    const bal = autoBalanceScoresTo100(nextS, nextM, nextB, {
+      score_single: scoreSingle,
+      score_multiple: scoreMultiple,
+      score_blank: scoreBlank,
+    });
+    if (bal.ok) {
+      setScoreSingle(bal.score_single);
+      setScoreMultiple(bal.score_multiple);
+      setScoreBlank(bal.score_blank);
+      setScoreHint(bal.note);
+    } else {
+      setScoreHint(bal.note);
+    }
+  }
+
+  function handleAutoBalanceScore() {
+    const bal = autoBalanceScoresTo100(targetSingle, targetMultiple, targetBlank, {
+      score_single: 1,
+      score_multiple: 2,
+      score_blank: 2,
+    });
+    if (bal.ok) {
+      setScoreSingle(bal.score_single);
+      setScoreMultiple(bal.score_multiple);
+      setScoreBlank(bal.score_blank);
+      setScoreHint(bal.note);
+      setModalError("");
+    } else {
+      setScoreHint(bal.note);
+      setModalError(bal.note);
+    }
+  }
+
   function openNewBlueprint() {
     setEditingId(null);
     setCode(`TPL-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`);
@@ -242,6 +302,11 @@ export default function BlueprintsPage() {
     setTargetSingle(40);
     setTargetMultiple(30);
     setTargetBlank(0);
+    setScoreSingle(1);
+    setScoreMultiple(2);
+    setScoreBlank(2);
+    setPassScore(60);
+    setScoreHint("");
     setEasyPct(50);
     setMediumPct(33);
     setHardPct(17);
@@ -271,6 +336,11 @@ export default function BlueprintsPage() {
     setTargetSingle(bp.target_single);
     setTargetMultiple(bp.target_multiple);
     setTargetBlank(bp.target_blank);
+    setScoreSingle(bp.score_single ?? 1);
+    setScoreMultiple(bp.score_multiple ?? 2);
+    setScoreBlank(bp.score_blank ?? 2);
+    setPassScore(bp.pass_score ?? 60);
+    setScoreHint("");
     setEasyPct(bp.easy_pct);
     setMediumPct(bp.medium_pct);
     setHardPct(bp.hard_pct);
@@ -319,6 +389,12 @@ export default function BlueprintsPage() {
       setModalError("整卷总题数（单选 + 多选 + 填空）必须大于 0");
       return;
     }
+    if (!scoreIsExact100) {
+      setModalError(
+        `卷面满分必须等于 100 分，当前为 ${totalScorePreview} 分，请点击「自动配平 100 分」或调整各题型分值`
+      );
+      return;
+    }
     if (Math.abs(diffPctSum - 100) > 0.5) {
       setModalError(`整卷难度占比合计为 ${diffPctSum}%，请调整为 100%`);
       return;
@@ -365,6 +441,10 @@ export default function BlueprintsPage() {
           target_single: targetSingle,
           target_multiple: targetMultiple,
           target_blank: targetBlank,
+          score_single: round2(scoreSingle),
+          score_multiple: round2(scoreMultiple),
+          score_blank: round2(scoreBlank),
+          pass_score: round2(passScore),
           easy_pct: easyPct,
           medium_pct: mediumPct,
           hard_pct: hardPct,
@@ -660,6 +740,11 @@ export default function BlueprintsPage() {
                         <span>
                           难度：简 {bp.easy_pct}%（{bp.target_easy}）· 普 {bp.medium_pct}%（
                           {bp.target_medium}）· 难 {bp.hard_pct}%（{bp.target_hard}）
+                        </span>
+                        <span className="text-slate-600">
+                          分值：单 {bp.score_single ?? 1} / 多 {bp.score_multiple ?? 2}
+                          {bp.target_blank > 0 ? ` / 填 ${bp.score_blank ?? 2}` : ""}（及格{" "}
+                          {bp.pass_score ?? 60} 分）
                         </span>
                         <span className="text-slate-500">避重：近 {bp.avoid_recent_papers} 期</span>
                         <span className="text-slate-400">共 {bp.rules.length} 个考点行</span>
@@ -958,7 +1043,13 @@ export default function BlueprintsPage() {
                         type="number"
                         min={0}
                         value={targetSingle}
-                        onChange={(e) => setTargetSingle(Math.max(0, Number(e.target.value) || 0))}
+                        onChange={(e) =>
+                          applyQuestionCounts(
+                            Math.max(0, Number(e.target.value) || 0),
+                            targetMultiple,
+                            targetBlank
+                          )
+                        }
                         className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
                       />
                     </div>
@@ -968,7 +1059,13 @@ export default function BlueprintsPage() {
                         type="number"
                         min={0}
                         value={targetMultiple}
-                        onChange={(e) => setTargetMultiple(Math.max(0, Number(e.target.value) || 0))}
+                        onChange={(e) =>
+                          applyQuestionCounts(
+                            targetSingle,
+                            Math.max(0, Number(e.target.value) || 0),
+                            targetBlank
+                          )
+                        }
                         className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
                       />
                     </div>
@@ -978,7 +1075,13 @@ export default function BlueprintsPage() {
                         type="number"
                         min={0}
                         value={targetBlank}
-                        onChange={(e) => setTargetBlank(Math.max(0, Number(e.target.value) || 0))}
+                        onChange={(e) =>
+                          applyQuestionCounts(
+                            targetSingle,
+                            targetMultiple,
+                            Math.max(0, Number(e.target.value) || 0)
+                          )
+                        }
                         className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
                       />
                     </div>
@@ -1040,12 +1143,118 @@ export default function BlueprintsPage() {
                 </div>
               </div>
 
+              {/* 2.5 活分值与满分 100 分校验（供考前试做真实计分） */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <span className="font-semibold text-slate-900">
+                      3. 试卷分值与及格线（强制满分 100 分）
+                    </span>
+                    <span className="ml-2 text-[11px] text-slate-500">
+                      多选题固定规则：全对得满分，少选得一半（如 2 分题得 1 分），错选/多选得 0 分
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono text-xs font-bold px-2 py-0.5 rounded border ${
+                        scoreIsExact100
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : "bg-rose-50 text-rose-700 border-rose-200"
+                      }`}
+                    >
+                      当前总分：{totalScorePreview} / 100 分
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAutoBalanceScore}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-teal-300 bg-white hover:bg-teal-50 text-teal-800 font-medium cursor-pointer"
+                    >
+                      <Scale className="w-3.5 h-3.5" /> 自动配平 100 分
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">
+                      单选分值（共 {round2(targetSingle * scoreSingle)} 分）
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      disabled={targetSingle === 0}
+                      value={scoreSingle}
+                      onChange={(e) => {
+                        setScoreSingle(Math.max(0, Number(e.target.value) || 0));
+                        setScoreHint("");
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">
+                      多选分值（少选得 {round2(scoreMultiple / 2)} 分 · 共{" "}
+                      {round2(targetMultiple * scoreMultiple)} 分）
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      disabled={targetMultiple === 0}
+                      value={scoreMultiple}
+                      onChange={(e) => {
+                        setScoreMultiple(Math.max(0, Number(e.target.value) || 0));
+                        setScoreHint("");
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">
+                      填空分值（共 {round2(targetBlank * scoreBlank)} 分）
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={100}
+                      disabled={targetBlank === 0}
+                      value={scoreBlank}
+                      onChange={(e) => {
+                        setScoreBlank(Math.max(0, Number(e.target.value) || 0));
+                        setScoreHint("");
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">及格分数线（分）</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min={1}
+                      max={100}
+                      value={passScore}
+                      onChange={(e) => setPassScore(Math.min(100, Math.max(1, Number(e.target.value) || 60)))}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                    />
+                  </div>
+                </div>
+                {scoreHint && (
+                  <div className={`text-[11px] ${scoreIsExact100 ? "text-teal-700" : "text-rose-600 font-medium"}`}>
+                    {scoreHint}
+                  </div>
+                )}
+              </div>
+
               {/* 4. 考点范围与各考点占比 */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <span className="font-semibold text-slate-900">
-                      3. 试卷考点与各考点占比（%）
+                      4. 试卷考点与各考点占比（%）
                     </span>
                     <span
                       className={`ml-2 font-mono font-semibold ${

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission, requireApiUser } from "@/lib/auth";
 import { hasAnyPermission } from "@/lib/permissions";
+import { calcTotalPaperScore } from "@/lib/scoring";
 
 export async function GET() {
   const auth = await requireApiUser();
@@ -97,12 +98,17 @@ export async function POST(req: NextRequest) {
         target_easy: number;
         target_medium: number;
         target_hard: number;
+        score_single: string;
+        score_multiple: string;
+        score_blank: string;
+        pass_score: string;
         prefer_good_quality: boolean;
         avoid_recent_papers: number;
         export_as_indefinite: boolean;
       }>(
         `SELECT id, code, name, target_single, target_multiple, target_blank,
                 target_easy, target_medium, target_hard,
+                score_single, score_multiple, score_blank, pass_score,
                 prefer_good_quality, avoid_recent_papers, export_as_indefinite
          FROM exam_blueprints
          WHERE id = $1 AND is_active = true`,
@@ -418,13 +424,35 @@ export async function POST(req: NextRequest) {
         warnings: Array.from(new Set(warnings)),
       };
 
+      const scoreSingle = Number(bp.score_single ?? 1);
+      const scoreMultiple = Number(bp.score_multiple ?? 2);
+      const scoreBlank = Number(bp.score_blank ?? 2);
+      const passScore = Number(bp.pass_score ?? 60);
+      const actualS = picked.filter((p) => p.question.question_type === "single").length;
+      const actualM = picked.filter((p) => p.question.question_type === "multiple").length;
+      const actualB = picked.filter((p) => p.question.question_type === "blank").length;
+      const totalScore = calcTotalPaperScore(actualS, actualM, actualB, scoreSingle, scoreMultiple, scoreBlank);
+
       const pRes = await client.query<{ id: string }>(
         `INSERT INTO exam_papers (
            paper_code, title, blueprint_id, blueprint_snapshot,
-           export_as_indefinite, status, created_by
-         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'draft', $6)
+           export_as_indefinite, score_single, score_multiple, score_blank, pass_score, total_score,
+           status, created_by
+         ) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, 'draft', $11)
          RETURNING id`,
-        [paperCode, d.title, d.blueprint_id, JSON.stringify(snapshot), exportIndef, auth.user.id]
+        [
+          paperCode,
+          d.title,
+          d.blueprint_id,
+          JSON.stringify(snapshot),
+          exportIndef,
+          scoreSingle,
+          scoreMultiple,
+          scoreBlank,
+          passScore,
+          totalScore,
+          auth.user.id,
+        ]
       );
       const paperId = Number(pRes.rows[0].id);
 

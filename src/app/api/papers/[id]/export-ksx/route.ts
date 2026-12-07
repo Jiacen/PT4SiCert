@@ -129,7 +129,11 @@ export async function GET(
   });
 
   await query(
-    `UPDATE exam_papers SET status = 'exported', exported_at = now(), updated_at = now() WHERE id = $1`,
+    `UPDATE exam_papers
+     SET status = CASE WHEN status = 'archived' THEN 'archived' ELSE 'exported' END,
+         exported_at = now(),
+         updated_at = now()
+     WHERE id = $1`,
     [paperId]
   );
 

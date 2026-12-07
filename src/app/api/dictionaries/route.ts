@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
+import { getUserRole, hasAnyPermission } from "@/lib/permissions";
 
 export async function GET() {
   const auth = await requireApiUser();
   if (auth.error) return auth.error;
+  const canSeeUsers = hasAnyPermission(auth.user, ["question:view_all", "paper:manage"]);
+  const isSuper = getUserRole(auth.user) === "super_admin";
 
   const [groupsRes, subjectsRes, topicsRes, coursesRes, usersRes] = await Promise.all([
     query<{ id: string; name: string; sort_order: number }>(
@@ -55,9 +58,11 @@ export async function GET() {
        FROM courses
        ORDER BY code ASC`
     ),
-    query<{ id: string; username: string; display_name: string; is_active: boolean }>(
-      `SELECT id, username, display_name, is_active FROM users ORDER BY display_name ASC`
-    ),
+    canSeeUsers
+      ? query<{ id: string; username: string; display_name: string; is_active: boolean }>(
+          `SELECT id, username, display_name, is_active FROM users ORDER BY display_name ASC`
+        )
+      : Promise.resolve({ rows: [] as Array<{ id: string; username: string; display_name: string; is_active: boolean }> }),
   ]);
 
   return NextResponse.json({
@@ -80,6 +85,11 @@ export async function GET() {
       id: Number(c.id),
       display_group_id: c.display_group_id ? Number(c.display_group_id) : null,
     })),
-    users: usersRes.rows.map((u) => ({ ...u, id: Number(u.id) })),
+    users: usersRes.rows.map((u) => ({
+      id: Number(u.id),
+      display_name: u.display_name,
+      is_active: u.is_active,
+      ...(isSuper ? { username: u.username } : {}),
+    })),
   });
 }

@@ -4,6 +4,7 @@ import { withTransaction } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText } from "@/lib/normalize";
+import { getAnalyticsThresholds } from "@/lib/thresholds";
 
 const STATUS_ZH: Record<string, string> = {
   draft: "草稿",
@@ -164,6 +165,7 @@ export async function POST(req: NextRequest) {
         );
       }
       const affected = await withTransaction(async (client) => {
+        const thresholds = await getAnalyticsThresholds(client);
         let assignedName = "";
         if (d.assign_author_id) {
           const uRes = await client.query<{ display_name: string }>(
@@ -194,7 +196,15 @@ export async function POST(req: NextRequest) {
                author_id = COALESCE($5, author_id),
                has_unresolved_dispute = CASE WHEN $1 = 'approved' THEN false ELSE has_unresolved_dispute END,
                quality_summary = CASE
-                 WHEN $1 = 'approved' THEN (CASE WHEN good_count > bad_count THEN 'good' ELSE 'neutral' END)
+                 WHEN $1 = 'approved' THEN (
+                   CASE
+                     WHEN good_count >= $6
+                          AND (good_count + neutral_count + bad_count) > 0
+                          AND (good_count * 100.0 / (good_count + neutral_count + bad_count)) >= $7
+                     THEN 'good'
+                     ELSE 'neutral'
+                   END
+                 )
                  ELSE quality_summary
                END,
                last_adjudicated_by = $2,
@@ -203,7 +213,15 @@ export async function POST(req: NextRequest) {
                updated_by = $2
            WHERE id = ANY($3::bigint[])
            RETURNING id`,
-          [d.review_status, auth.user.id, d.question_ids, comment, d.assign_author_id ?? null]
+          [
+            d.review_status,
+            auth.user.id,
+            d.question_ids,
+            comment,
+            d.assign_author_id ?? null,
+            thresholds.quality_good_min_votes,
+            thresholds.quality_good_min_ratio_pct,
+          ]
         );
         const ids = res.rows.map((r) => Number(r.id));
         if (ids.length > 0) {

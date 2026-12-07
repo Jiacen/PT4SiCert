@@ -372,7 +372,7 @@ export default function QuestionsPage() {
               >
                 {users.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.display_name} (@{u.username})
+                    {u.display_name}
                   </option>
                 ))}
               </select>

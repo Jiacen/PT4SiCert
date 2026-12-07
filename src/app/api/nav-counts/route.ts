@@ -29,6 +29,7 @@ export async function GET() {
        CASE WHEN $3::boolean THEN (
          SELECT count(*) FROM questions q
          WHERE q.review_status = 'pending'
+           AND q.author_id <> $1
            AND NOT EXISTS (
              SELECT 1 FROM question_reviews r
              WHERE r.question_id = q.id AND r.reviewer_id = $1

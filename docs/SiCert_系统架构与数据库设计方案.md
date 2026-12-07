@@ -1,7 +1,7 @@
 # SiCert 西门子认证题库管理系统 — 系统架构与 PostgreSQL 数据库设计方案
 
 - **项目代号 / 域名**：`SiCert`（`https://<YOUR_DOMAIN>`）
-- **版本**：v2.0（Stage 1 & Stage 2 验收定稿版；已同步 4 选 1 岗位角色权限、组卷模板与标签归档、Word 单模板导入、Codex 复核修复与迁移 `002`）
+- **版本**：v2.1（已完成 4 角色权限深化审计与加固、迁移 `003`、100 分活分值自动配平、多选少选计分、争议免责与 `content_version` 平反及超管双维度实测分析）
 - **编制日期**：2026-12-04
 - **运行环境**：阿里云 ECS（Ubuntu 26.04.1 LTS, 4C8G）+ PostgreSQL 18.6（已部署就绪）+ Next.js 16 + `pm2`
 - **安全约定**：本文档**不记录**任何 API Key / 数据库密码；密钥仅存放于被 `.gitignore` 排除的 `sicert/.env.local` 与 ECS `<SERVER_SECURE_CREDENTIALS_FILE>`。
@@ -57,7 +57,7 @@ AWS：FRPS (vhost HTTP 8080，按 Host 分流 book / sicert)
 
 ---
 
-## 三、PostgreSQL 18 表结构（21 张表，含 `001` + `002` 迁移）
+## 三、PostgreSQL 18 表结构（21 张表，含 `001` + `002` + `003` 迁移）
 
 > 规范：主键统一 `bigint generated always as identity`；时间统一 `timestamptz not null default now()`；字符串用 `text` + `CHECK` 约束枚举；**所有外键列显式建 B-Tree 索引**；目标库只落已锁定的标准字段，不引入旧表杂乱列。下表中 `FK→` 表示外键（均需建索引）；`PK` 为主键；未特别说明的列均为 `not null`。
 
@@ -85,21 +85,21 @@ AWS：FRPS (vhost HTTP 8080，按 Host 分流 book / sicert)
   - 扩展：`internal_note text default ''`（迁移时记录来源），`external_author_name text default ''`，`legacy_keywords text default ''`（旧 `子知识点`，仅搜索）。
   - 审核与责任：`author_id FK→users`，`review_status text default 'pending' check in ('draft','pending','approved','needs_revision','retired')`，`is_locked boolean default false`，`revision_comment text default ''`，`last_adjudicated_by FK→users null`，`last_adjudicated_at timestamptz null`。
   - 众评聚合：`good_count int default 0`，`neutral_count int default 0`，`bad_count int default 0`，`quality_summary text default 'neutral' check in ('good','neutral','bad')`，`has_unresolved_dispute boolean default false`。
-  - 使用与预留：`exposure_count int default 0`，`last_used_at timestamptz null`，`mutex_group_id FK→mutex_groups on delete set null`，`exam_attempt_count int default 0`，`exam_correct_rate numeric(5,4) null`，`exam_discrimination numeric(5,4) null`，`exam_alert_flags text[] default '{}'`，`embedding vector(1024) null`（Phase 2 预留）。
+  - 使用与预留：`exposure_count int default 0`，`last_used_at timestamptz null`，`content_version int not null default 1`（迁移 `003`：仅题干/选项/正确答案实质性变更时递增，用于旧作答平反与难度重算），`mutex_group_id FK→mutex_groups on delete set null`，`exam_attempt_count int default 0`，`exam_correct_rate numeric(5,4) null`，`exam_discrimination numeric(5,4) null`，`exam_alert_flags text[] default '{}'`，`embedding vector(1024) null`（Phase 2 预留）。
   - 时间：`created_at`，`updated_at`，`updated_by FK→users null`。
   - 索引：全部外键列；`GIN (normalized_stem gin_trgm_ops)`；抽题部分索引 `(subject_id, topic_id, question_type, difficulty, quality_summary, exposure_count) WHERE review_status = 'approved'`；审阅队列 `(review_status, has_unresolved_dispute, updated_at DESC)`。
 - **`question_options`**：`id PK`，`question_id FK→questions on delete cascade`，`option_label text check in ('A'..'H')`，`option_text text default ''`，`media_id FK→media_assets null`，`sort_order int`；`unique(question_id, option_label)`。业务层：选择题有效选项（文字或图片）≥ 4。
 - **`question_courses`**：`question_id FK→questions on delete cascade`，`course_id FK→courses on delete cascade`，`PK(question_id, course_id)`，索引 `course_id`。
-- **`question_reviews`**：`id PK`，`question_id FK→questions on delete cascade`，`reviewer_id FK→users`，`vote text check in ('good','neutral','bad')`，`comment text default ''`，`blind_answer text null`，`is_blind_correct boolean null`，`elapsed_seconds int null`，`is_dispute_resolved boolean default false`，`created_at`，`updated_at`；`unique(question_id, reviewer_id)`。
+- **`question_reviews`**：`id PK`，`question_id FK→questions on delete cascade`，`reviewer_id FK→users`，`vote text check in ('good','neutral','bad')`，`comment text default ''`，`blind_answer text null`，`is_blind_correct boolean null`（服务端比对标准答案计算），`blind_score_ratio numeric(4,2) null`（迁移 `003`：`1.00` 全对 / `0.50` 多选少选 / `0.00` 错答），`question_content_version int not null default 1`（迁移 `003`），`elapsed_seconds int null`，`is_dispute_resolved boolean default false`，`created_at`，`updated_at`；`unique(question_id, reviewer_id)`；禁止自评（`reviewer_id <> author_id`）。
 - **`question_audit_logs`**：`id PK`，`question_id FK→questions on delete cascade`，`actor_id FK→users null`，`action text`（create/edit/status_change/lock/adjudicate/import/reassign…），`summary text`，`diff_json jsonb null`，`created_at`。
 
 ### 3.5 组卷模板、试卷与试做（6 张）
-- **`exam_blueprints`**（组卷模板，含迁移 `002_blueprint_tags_archive.sql` 新增列）：`id PK`，`code text unique`，`name text`，`description text default ''`，`total_questions int default 70`，`target_single int`，`target_multiple int`，`target_blank int default 0`，`target_easy int`，`target_medium int`，`target_hard int`，`prefer_good_quality boolean default true`，`avoid_recent_papers int default 2`，`export_as_indefinite boolean default false`，`is_preset boolean default false`，`is_active boolean default true`，`tags text[] not null default '{}'`（自定义分类标签，建 GIN 索引），`is_archived boolean not null default false`（归档开关，建 `(is_archived, is_preset DESC, id)` 索引），`created_by FK→users null`，`created_at`，`updated_at`。
-- **`exam_blueprint_rules`**：`id PK`，`blueprint_id FK→exam_blueprints on delete cascade`，`sort_order int`，`display_label text default ''`，`subject_id FK→subjects`，`topic_ids bigint[] default '{}'`（空=该产品全部一级考点），`single_count/multiple_count/blank_count int default 0`，`easy_count/medium_count/hard_count int default 0`，`balance_across_topics boolean default true`；`CHECK (single_count + multiple_count + blank_count = easy_count + medium_count + hard_count)`。前端按「整卷题量与题型」「整卷难度占比（%）」「考点占比（%）」录入，保存时通过 Hamilton 最大余数法与双向矩阵自动折算各规则行配额。
-- **`exam_papers`**：`id PK`，`paper_code text unique`（`P-YYYYMMDD-NNN`，采用当日 `MAX(后缀) + 1` 生成防止删卷后唯一冲突），`title text`，`blueprint_id FK→exam_blueprints on delete set null`，`blueprint_snapshot jsonb`，`export_as_indefinite boolean default false`，`status text default 'draft' check in ('draft','piloting','locked','exported','archived')`，`created_by FK→users`，`locked_at null`，`exported_at null`，`created_at`，`updated_at`。支持归档/还原及任意状态删除（删除时自动回退所含题目 `exposure_count`）。
+- **`exam_blueprints`**（组卷模板，含迁移 `002`、`003` 新增列）：`id PK`，`code text unique`，`name text`，`description text default ''`，`total_questions int default 70`，`target_single int`，`target_multiple int`，`target_blank int default 0`，`target_easy int`，`target_medium int`，`target_hard int`，`score_single numeric(5,2) default 1.00`，`score_multiple numeric(5,2) default 2.00`，`score_blank numeric(5,2) default 2.00`，`pass_score numeric(5,2) default 60.00`（强制卷面满分 100 分，支持自动配平），`prefer_good_quality boolean default true`，`avoid_recent_papers int default 2`，`export_as_indefinite boolean default false`，`is_preset boolean default false`，`is_active boolean default true`，`tags text[] not null default '{}'`（自定义分类标签，建 GIN 索引），`is_archived boolean not null default false`（归档开关，建 `(is_archived, is_preset DESC, id)` 索引），`created_by FK→users null`，`created_at`，`updated_at`。
+- **`exam_blueprint_rules`**：`id PK`，`blueprint_id FK→exam_blueprints on delete cascade`，`sort_order int`，`display_label text default ''`，`subject_id FK→subjects`，`topic_ids bigint[] default '{}'`（空=该产品全部一级考点），`single_count/multiple_count/blank_count int default 0`，`easy_count/medium_count/hard_count int default 0`，`balance_across_topics boolean default true`；`CHECK (single_count + multiple_count + blank_count = easy_count + medium_count + hard_count)`。前端按「整卷题量与题型」「整卷难度占比（%）」「活分值与及格线」「考点占比（%）」录入，保存时通过 Hamilton 最大余数法与双向矩阵自动折算各规则行配额。
+- **`exam_papers`**：`id PK`，`paper_code text unique`（`P-YYYYMMDD-NNN`，采用当日 `MAX(后缀) + 1` 生成防止删卷后唯一冲突），`title text`，`blueprint_id FK→exam_blueprints on delete set null`，`blueprint_snapshot jsonb`，`export_as_indefinite boolean default false`，`score_single/score_multiple/score_blank/pass_score/total_score numeric`（迁移 `003` 快照），`status text default 'draft' check in ('draft','piloting','locked','exported','archived')`（归档卷重新导出保留 `archived` 状态），`created_by FK→users`，`locked_at null`，`exported_at null`，`created_at`，`updated_at`。支持归档/还原及任意状态删除（删除时自动回退所含题目 `exposure_count`）。
 - **`exam_paper_items`**：`id PK`，`paper_id FK→exam_papers on delete cascade`，`question_id FK→questions`，`rule_index int null`，`seq_no int`；`unique(paper_id, question_id)`，`unique(paper_id, seq_no)`；索引 `question_id`（单题出卷历史与避重依赖它）。单题换题时同步更新进行中（`assigned`/`in_progress`）试做的 `paper_pilot_answers`。
-- **`paper_pilot_runs`**：`id PK`，`paper_id FK→exam_papers on delete cascade`，`tester_id FK→users`，`status text default 'assigned' check in ('assigned','in_progress','completed')`，`total_seconds int null`，`correct_count int default 0`，`total_count int default 0`，`flagged_count int default 0`，`started_at null`，`completed_at null`，`created_at`。
-- **`paper_pilot_answers`**：`id PK`，`run_id FK→paper_pilot_runs on delete cascade`，`question_id FK→questions`，`submitted_answer text default ''`，`is_correct boolean null`，`elapsed_seconds int null`，`is_flagged boolean default false`，`flag_comment text default ''`，`answered_at null`；`unique(run_id, question_id)`。读取试做详情与已完成健康报告时以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告。
+- **`paper_pilot_runs`**：`id PK`，`paper_id FK→exam_papers on delete cascade`，`tester_id FK→users`，`status text default 'assigned' check in ('assigned','in_progress','completed')`，`total_seconds int null`，`correct_count int default 0`，`total_count int default 0`，`flagged_count int default 0`，`obtained_score numeric(6,2) default 0`，`max_score numeric(6,2) default 100`，`pass_score numeric(5,2) default 60`，`is_passed boolean null`（迁移 `003` 真实分值计分），`started_at null`，`completed_at null`，`created_at`。
+- **`paper_pilot_answers`**：`id PK`，`run_id FK→paper_pilot_runs on delete cascade`，`question_id FK→questions`，`question_content_version int not null default 1`，`submitted_answer text default ''`，`is_correct boolean null`，`earned_score numeric(5,2) default 0`，`max_score numeric(5,2) default 0`，`score_ratio numeric(4,2) null`（多选全对 `1.00` / 少选 `0.50` / 错多选 `0.00`），`elapsed_seconds int null`，`is_flagged boolean default false`，`flag_comment text default ''`，`answered_at null`；`unique(run_id, question_id)`。读取试做详情与已完成健康报告时以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告。
 
 > 合计：`system_settings`、`schema_migrations`、`users`、`user_sessions`、`display_groups`、`subjects`、`topics`、`courses`、`media_assets`、`mutex_groups`、`questions`、`question_options`、`question_courses`、`question_reviews`、`question_audit_logs`、`exam_blueprints`、`exam_blueprint_rules`、`exam_papers`、`exam_paper_items`、`paper_pilot_runs`、`paper_pilot_answers` = 21 张（含迁移记录表 `schema_migrations`；业务表 20 张）。
 
@@ -118,10 +118,10 @@ AWS：FRPS (vhost HTTP 8080，按 Host 分流 book / sicert)
 - 运行时取值顺序：数据库 `system_settings` → `.env.local`（`DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_API_KEY`）→ 仍无配置或调用失败则自动降级为纯 `pg_trgm` 词法查重。
 - 换模型、换 Key 只需在页面里改，不用改代码、不用重启服务。
 
-### 4.2 库存缺口看板（#11，仅超级管理员可见）
-- 33 产品 × 一级考点 × 题型 × 难度 的库存热力图（支持按产品筛选、同产品单元格纵向合并 `rowSpan`、区分 `已审核` / `待审核`）；
-- 对照所有活跃（自动排除已归档）组卷模板配额，支持切换安全倍数（`1.5x` / `3x` / `5x`，默认 `3x`）标红缺口，直接用于派单补题；
-- 高曝光题预警（阈值 `exposure_count ≥ 5`，无数据时自动隐藏该卡片）与同事出题/众评工作量统计。
+### 4.2 运营看板与双维度实测分析（#11，仅超级管理员可见）
+- **库存缺口热力图**：33 产品 × 一级考点 × 题型 × 难度 的库存热力图（支持按产品筛选、同产品单元格纵向合并 `rowSpan`、区分 `已审核` / `待审核`）；对照所有活跃（自动排除已归档）组卷模板配额，支持切换安全倍数（`1.5x` / `3x` / `5x`，默认 `3x`）标红缺口；高曝光题预警（阈值 `≥ 5`，无数据时隐藏卡片）；
+- **题目实测与难度建议**（`/api/dashboard/performance`）：仅统计当前最新 `content_version` 的无争议盲做/试做样本（排除差评与标疑），达到最小样本（默认 `5` 人次）按 `/admin/settings` 可配阈值（默认 `≥85%` 建议简单 / `≤55%` 建议困难 / `<30%` 疑似错题双预警 / 多选漏选集中预警）产出只读建议，管理员可一键采纳；
+- **教师实测水平分析（仅超管私密可见）**：按盲做有效得分率、考前试做 100 分制均分与及格率、纠错标疑贡献（含推动修订数）与分产品线擅长领域拆解展示；争议差评/标疑及事后被证实修订的错题自动免责平反。
 
 ---
 

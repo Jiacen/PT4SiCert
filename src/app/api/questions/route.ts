@@ -4,6 +4,7 @@ import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission, requireApiUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText, generateShortCode, normalizeAnswer, normalizeStem } from "@/lib/normalize";
+import { parseSafeInt } from "@/lib/scoring";
 
 const optionInputSchema = z.object({
   option_label: z.enum(["A", "B", "C", "D", "E", "F", "G", "H"]),
@@ -42,18 +43,18 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") || "").trim();
-  const subjectId = Number(searchParams.get("subject_id") || 0);
-  const topicId = Number(searchParams.get("topic_id") || 0);
+  const subjectId = parseSafeInt(searchParams.get("subject_id"), 0, 0, 100000000);
+  const topicId = parseSafeInt(searchParams.get("topic_id"), 0, 0, 100000000);
   const questionType = searchParams.get("question_type") || "";
   const difficulty = searchParams.get("difficulty") || "";
   const reviewStatus = searchParams.get("review_status") || "";
   const qualitySummary = searchParams.get("quality_summary") || "";
-  const authorId = Number(searchParams.get("author_id") || 0);
+  const authorId = parseSafeInt(searchParams.get("author_id"), 0, 0, 100000000);
   const isLocked = searchParams.get("is_locked") || "";
   const hasMedia = searchParams.get("has_media") || "";
-  const mutexGroupId = Number(searchParams.get("mutex_group_id") || 0);
-  const page = Math.max(1, Number(searchParams.get("page") || 1));
-  const pageSize = Math.min(100, Math.max(10, Number(searchParams.get("page_size") || 25)));
+  const mutexGroupId = parseSafeInt(searchParams.get("mutex_group_id"), 0, 0, 100000000);
+  const page = parseSafeInt(searchParams.get("page"), 1, 1, 100000);
+  const pageSize = parseSafeInt(searchParams.get("page_size"), 25, 10, 100);
 
   const where: string[] = [];
   const params: unknown[] = [];

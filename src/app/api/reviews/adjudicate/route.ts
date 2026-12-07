@@ -4,6 +4,8 @@ import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText } from "@/lib/normalize";
+import { parseSafeInt } from "@/lib/scoring";
+import { getAnalyticsThresholds } from "@/lib/thresholds";
 
 export async function GET(req: NextRequest) {
   const auth = await requireApiPermission("review:adjudicate");
@@ -11,9 +13,9 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const tab = searchParams.get("tab") === "pending" ? "pending" : "disputes";
-  const groupId = Number(searchParams.get("group_id") || 0);
-  const page = Math.max(1, Number(searchParams.get("page") || 1));
-  const pageSize = Math.min(50, Math.max(10, Number(searchParams.get("page_size") || 25)));
+  const groupId = parseSafeInt(searchParams.get("group_id"), 0, 0, 100000000);
+  const page = parseSafeInt(searchParams.get("page"), 1, 1, 100000);
+  const pageSize = parseSafeInt(searchParams.get("page_size"), 25, 10, 50);
   const offset = (page - 1) * pageSize;
 
   const baseWhere =
@@ -194,6 +196,7 @@ export async function POST(req: NextRequest) {
     const uniqueIds = Array.from(new Set(d.question_ids));
 
     const affected = await withTransaction(async (client) => {
+      const thresholds = await getAnalyticsThresholds(client);
       await client.query(
         `UPDATE question_reviews
          SET is_dispute_resolved = true
@@ -218,7 +221,13 @@ export async function POST(req: NextRequest) {
         `UPDATE questions
          SET review_status = ${statusExpr},
              has_unresolved_dispute = false,
-             quality_summary = CASE WHEN good_count > bad_count THEN 'good' ELSE 'neutral' END,
+             quality_summary = CASE
+               WHEN good_count >= $4
+                    AND (good_count + neutral_count + bad_count) > 0
+                    AND (good_count * 100.0 / (good_count + neutral_count + bad_count)) >= $5
+               THEN 'good'
+               ELSE 'neutral'
+             END,
              revision_comment = CASE WHEN $2 <> '' THEN $2 ELSE revision_comment END,
              last_adjudicated_by = $3,
              last_adjudicated_at = now(),
@@ -226,7 +235,13 @@ export async function POST(req: NextRequest) {
              updated_by = $3
          WHERE id = ANY($1::bigint[])
          RETURNING id`,
-        [uniqueIds, d.action === "send_back" ? comment : "", auth.user.id]
+        [
+          uniqueIds,
+          d.action === "send_back" ? comment : "",
+          auth.user.id,
+          thresholds.quality_good_min_votes,
+          thresholds.quality_good_min_ratio_pct,
+        ]
       );
 
       const ids = res.rows.map((r) => Number(r.id));

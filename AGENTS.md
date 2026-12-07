@@ -25,8 +25,9 @@
 ```text
 sicert/
 ├── db/migrations/
-│   ├── 001_init_schema.sql          # 20 张业务表 + 索引 + CHECK 约束（+ schema_migrations 共 21 表）
-│   └── 002_blueprint_tags_archive.sql # 组卷模板 tags text[]（GIN 索引）与 is_archived 归档列
+│   ├── 001_init_schema.sql               # 20 张业务表 + 索引 + CHECK 约束（+ schema_migrations 共 21 表）
+│   ├── 002_blueprint_tags_archive.sql    # 组卷模板 tags text[]（GIN 索引）与 is_archived 归档列
+│   └── 003_scoring_analytics_hardening.sql # 活分值与及格线、题目 content_version、服务端盲做与试做实测计分列
 ├── scripts/
 │   ├── migrate.ts                   # 幂等迁移执行器（npm run db:migrate）
 │   ├── seed.ts                      # 幂等初始化字典、5 套 KAAS 预设模板与初始超管（npm run db:seed）
@@ -59,15 +60,15 @@ sicert/
 
 ### 3.3 4 选 1 岗位角色权限（防泄题、防越权）
 5. 系统采用单选 4 角色模型（定义于 [src/lib/permissions.ts](src/lib/permissions.ts)）：
-   - **评委老师（`reviewer`）**：登录后直达 `/review`，仅可见「做题式众评（打分 + 提难度建议）」与「考前试做（仅指派给自己的卷）」；**禁止访问** `/questions`、`/api/questions` 及 `/api/papers`（返回 `403`）；
-   - **出题老师（`author`）**：题库浏览（只读他人题）、在线出题与维护本人未锁定题、Word 模板导入、待我修改 + 众评（提难度建议）+ 考前试做；禁止访问 `/api/papers`；
-   - **审核管理员（`manager`）**：题库与出题全套（改任意题/难度/状态/锁定、批量改难度、指派责任老师）+ 审阅与试做全套（终审与分歧裁决、众评直接改难度）+ 组卷模板 + 试卷管理（组卷/换题/归档/删除/指派试做）；**严禁导出考试星 `.docx`、严禁全库 ZIP 备份、不可看库存缺口看板与系统后台**；
-   - **超级管理员（`super_admin`）**：全部功能，**唯一**拥有考试星导出（`paper:export`）、全库 ZIP 备份、库存缺口看板（`analytics:manage`）及系统后台（动态字典 / 账号权限 / AI 模型设置）。
+   - **评委老师（`reviewer`）**：登录后直达 `/review`，仅可见「做题式众评（打分 + 提难度建议）」与「考前试做（仅指派给自己的卷）」；**禁止访问** `/questions`、`/api/questions`、`/api/questions/dedup`、`/api/mutex-groups`、`/api/media/upload` 与 `/api/papers`（返回 `403`），且 `/api/dictionaries` 不暴露同事列表与账号；
+   - **出题老师（`author`）**：题库浏览（只读他人题）、在线出题与维护本人未锁定且未停用题（修改本人已审核题自动退回 `pending` 待审核）、Word 模板导入、待我修改 + 众评（禁止自评、提难度建议）+ 考前试做；禁止访问 `/api/papers` 与修改他人互斥变式组名；
+   - **审核管理员（`manager`）**：题库与出题全套（改任意题/难度/状态/锁定、批量改难度、指派责任老师）+ 审阅与试做全套（终审与分歧裁决、众评直接改难度）+ 组卷模板 + 试卷管理（组卷/换题/归档/删除/指派试做）；**严禁导出考试星 `.docx`、严禁全库 ZIP 备份、不可看库存缺口/实测看板与系统后台**；
+   - **超级管理员（`super_admin`）**：登录后直达 `/dashboard`；全部功能，**唯一**拥有考试星导出（`paper:export`）、全库 ZIP 备份、运营看板与双维度实测分析（`analytics:manage`）及系统后台（动态字典 / 账号权限 / AI 模型与分析阈值设置）。
    - **账号安全与体验**：支持手机号登录与中文/拼音姓名；新建账号自动生成 10 位随机初始密码（显隐 + 一键复制凭据）；侧边栏支持全员自主改密（改密后清除其他设备会话）。
 
 ### 3.4 审核、众评与终审闭环
-6. **状态与质量**：审核状态为 `draft / pending / approved / needs_revision / retired` + 独立 `is_locked` 开关；只有 `approved` 才可被抽题。众评每人每题独立 1 票（`good / neutral / bad` + 评语，可改投互不覆盖），出现差评即置 `has_unresolved_dispute = true` 推入终审队列。
-   - **盲做与难度协同**：做题式众评默认盲做并支持一键切换明答；盲做态支持「题目有误，直接标不好/退回」；`manager`/`super_admin` 可直接修改难度，`reviewer`/`author` 自动写入 `[建议调整难度：...]` 评语；
+6. **状态与质量**：审核状态为 `draft / pending / approved / needs_revision / retired` + 独立 `is_locked` 开关；只有 `approved` 才可被抽题。**任何人（含超管）均不可手动修改质量汇总**，质量严格由众评投票聚合（每人每题独立 1 票、可改投互不覆盖、**禁止对本人提交题自评**）：存在未解决差评 → `bad` 并推入终审分歧队列；无未解决差评且满足 `/admin/settings` 配置的好评门槛（默认 `好评 ≥ 2 且好评率 ≥ 60%`）→ `good`；其余为 `neutral`。
+   - **盲做服务端判分与内容版本平反**：做题式众评默认盲做并支持一键切换明答；盲做答案完全由服务端比对标准答案计算得分率；`questions.content_version` 仅在题干/选项/正确答案实质性变更时递增，争议差评/标疑与后续修订的错题在教师与题目实测分析中自动免责平反；
    - **终审与退回**：`/review/adjudicate` 支持按 7 大展示分组筛选与每页 25 题后端分页，数量与侧边栏角标一致；单题或批量退回修改（`needs_revision`）**强制校验修改意见非空**（空意见返回 `400`）；提交人在「待我修改」工作台修订，草稿与退回题在详情页均可保存并提交审核；
    - **侧边栏实时待办角标**：`/api/nav-counts` 实时驱动「待我修改」「做题式众评」「考前试做」「终审与分歧」数字角标。
 
@@ -76,17 +77,17 @@ sicert/
 
 ### 3.6 组卷模板、智能抽题与试卷生命周期
 8. **组卷模板（`/blueprints`）**：
-   - 极简 3 维配置：整卷题量与题型配额、整卷难度占比（%）、各考点及占比（%），由 [src/lib/blueprint-schema.ts](src/lib/blueprint-schema.ts) 采用 Hamilton 最大余数法与双向矩阵折算每行配额；
+   - 极简配置：整卷题量与题型配额、整卷难度占比（%）、**活分值与及格线（强制满分 100 分，支持自动配平；默认单 1 分 / 多 2 分 / 及格 60 分；多选题固定规则：全对满分、少选得一半、错/多选 0 分）**、各考点及占比（%），由 [src/lib/blueprint-schema.ts](src/lib/blueprint-schema.ts) 与 [src/lib/scoring.ts](src/lib/scoring.ts) 校验与折算；
    - 支持自定义分类标签（`tags text[]`，如 `KAAS`）、默认折叠 + 每页 10 条分页、单行操作按钮（`编辑 / 归档 / 删除 / 智能组卷`）、活跃/归档页签；
    - **3 态实时轮换容量状态**：综合校验各考点题量、题型与难度库存，结合「避开近 N 期」判定——满足 `(N+1)x` 显示绿色「库存充足」，满足 `1x` 不足 `(N+1)x` 显示琥珀色「可组本套，轮换余量不足」（不阻塞组卷），不足 `1x` 显示红色「库存不足」。
 9. **试卷管理、单题换题与考前试做**：
    - 抽题严格保证各考点题数、并在考点间弹性平衡整卷题型与难度，同时遵守只抽 `approved`、优先抽 `good`、避开近 N 期历史已用题、互斥变式组同卷最多 1 题；
-   - 当日试卷号 `paper_code` 采用 `MAX(后缀) + 1` 生成（防止删卷后再次组卷唯一键冲突）；支持试卷归档/还原与任意状态硬删除（自动回退 `exposure_count`）；
-   - 单题换题事务内同步更新未完成（`assigned`/`in_progress`）试做的 `paper_pilot_answers`；读取试做与已完成健康报告以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告；试做页保存单题失败时必须中止切题与交卷。
+   - 当日试卷号 `paper_code` 采用 `MAX(后缀) + 1` 生成（防止删卷后再次组卷唯一键冲突）；支持试卷归档/还原（归档试卷重新导出仍保留 `archived` 状态）与任意状态硬删除（自动回退 `exposure_count`）；
+   - 考前试做按试卷快照分值真实计分（100 分制、及格线判定、多选少选得一半分）；单题换题事务内同步更新未完成试做的 `paper_pilot_answers`（含 `question_content_version`）；读取试做与已完成健康报告以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告；试做页保存单题失败时必须中止切题与交卷。
 
-### 3.7 双引擎 AI 查重、缺口看板与考试星 `.docx` 硬规范
+### 3.7 双引擎 AI 查重、双维度实测看板与考试星 `.docx` 硬规范
 10. **两级 AI 查重**：`pg_trgm` 召回 Top 15 + 后台 `/admin/settings` 配置的 OpenAI 兼容模型语义判定 `duplicate / variant / distinct` + 中文理由；支持一键编入互斥变式组；取值顺序为数据库配置 → `.env.local` → 自动降级纯词法。
-11. **库存缺口看板（`/dashboard`，仅超管）**：产品筛选、热力图产品单元格纵向合并、安全倍数切换（`1.5x / 3x / 5x`，默认 `3x`）、自动排除已归档模板、高曝光预警阈值 `≥ 5`（无数据时隐藏卡片）。
+11. **运营看板与双维度实测分析（`/dashboard`，仅超管）**：包含 ① 库存缺口热力图（产品筛选、单元格纵向合并、`1.5x / 3x / 5x` 安全倍数、自动排除已归档模板、高曝光 ≥ 5 预警）；② 题目实测与难度建议（基于当前 `content_version` 无争议样本与 `/admin/settings` 可配阈值，一键采纳）；③ 教师实测水平分析（仅超管私密可见，争议免责 + 修订平反 + 分产品拆解）。
 12. **考试星 `.docx` 导出硬规范（[src/lib/ksx-docx.ts](src/lib/ksx-docx.ts)）**：去掉模板说明与大题标题，从 `1.（单选题）...` 直接开始；纯文本题号与选项（零 `<w:numPr>`）；图片全部 `<wp:inline>` 内联在对应题干/选项同一 `<w:p>` 内（题干后 `<w:br/>` 再插图）；`[Content_Types].xml` 与 `document.xml.rels` 正确登记且 `docPr/cNvPr` id 全文档唯一；多选答案连续大写无分隔；填空多空 `|`、同义词 `&&`；省略 `试题标签:`。
 
 ---

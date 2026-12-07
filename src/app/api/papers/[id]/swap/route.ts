@@ -113,13 +113,27 @@ export async function POST(
       }
       const oldQId = Number(itemRes.rows[0].question_id);
 
-      const newQRes = await client.query<{ review_status: string }>(
-        `SELECT review_status FROM questions WHERE id = $1`,
-        [new_question_id]
+      const newQRes = await client.query<{
+        review_status: string;
+        content_version: number;
+        same_type: boolean;
+      }>(
+        `SELECT q.review_status, q.content_version,
+                (q.question_type = old.question_type) AS same_type
+         FROM questions q
+         JOIN questions old ON old.id = $2
+         WHERE q.id = $1`,
+        [new_question_id, oldQId]
       );
       if (newQRes.rows.length === 0 || newQRes.rows[0].review_status !== "approved") {
         throw Object.assign(new Error("仅支持替换为「已审核」题目"), { status: 400 });
       }
+      if (!newQRes.rows[0].same_type) {
+        throw Object.assign(new Error("单题换题必须保持题型一致，以确保试卷总分与题型配额不变"), {
+          status: 400,
+        });
+      }
+      const newContentVersion = Number(newQRes.rows[0].content_version || 1);
 
       await client.query(
         `UPDATE exam_paper_items SET question_id = $1 WHERE id = $2 AND paper_id = $3`,
@@ -129,8 +143,11 @@ export async function POST(
       await client.query(
         `UPDATE paper_pilot_answers a
          SET question_id = $1,
+             question_content_version = $4,
              submitted_answer = '',
              is_correct = NULL,
+             earned_score = 0,
+             score_ratio = NULL,
              elapsed_seconds = NULL,
              is_flagged = false,
              flag_comment = '',
@@ -140,7 +157,7 @@ export async function POST(
            AND r.paper_id = $2
            AND r.status IN ('assigned', 'in_progress')
            AND a.question_id = $3`,
-        [new_question_id, paperId, oldQId]
+        [new_question_id, paperId, oldQId, newContentVersion]
       );
       await client.query(
         `UPDATE questions SET exposure_count = GREATEST(0, exposure_count - 1) WHERE id = $1`,

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission, requireApiUser } from "@/lib/auth";
 import { hasAnyPermission, hasPermission } from "@/lib/permissions";
+import { round2 } from "@/lib/scoring";
 
 export async function GET() {
   const auth = await requireApiUser();
@@ -27,6 +28,10 @@ export async function GET() {
     correct_count: number;
     total_count: number;
     flagged_count: number;
+    obtained_score: string;
+    max_score: string;
+    pass_score: string;
+    is_passed: boolean | null;
     answered_count: string;
     started_at: string | null;
     completed_at: string | null;
@@ -49,6 +54,10 @@ export async function GET() {
       id: Number(r.id),
       paper_id: Number(r.paper_id),
       tester_id: Number(r.tester_id),
+      obtained_score: Number(r.obtained_score ?? 0),
+      max_score: Number(r.max_score ?? 100),
+      pass_score: Number(r.pass_score ?? 60),
+      is_passed: r.is_passed,
       answered_count: Number(r.answered_count),
       is_mine: Number(r.tester_id) === auth.user.id,
     })),
@@ -73,33 +82,61 @@ export async function POST(req: NextRequest) {
     const { paper_id, tester_id } = parsed.data;
 
     const runId = await withTransaction(async (client) => {
-      const pRes = await client.query<{ id: string; status: string }>(
-        `SELECT id, status FROM exam_papers WHERE id = $1 FOR UPDATE`,
+      const pRes = await client.query<{
+        id: string;
+        status: string;
+        score_single: string;
+        score_multiple: string;
+        score_blank: string;
+        pass_score: string;
+      }>(
+        `SELECT id, status, score_single, score_multiple, score_blank, pass_score
+         FROM exam_papers WHERE id = $1 FOR UPDATE`,
         [paper_id]
       );
       if (pRes.rows.length === 0) throw Object.assign(new Error("试卷不存在"), { status: 404 });
+      const paperRow = pRes.rows[0];
+      const sScore = Number(paperRow.score_single ?? 1);
+      const mScore = Number(paperRow.score_multiple ?? 2);
+      const bScore = Number(paperRow.score_blank ?? 2);
+      const passScore = Number(paperRow.pass_score ?? 60);
 
-      const itemRes = await client.query<{ question_id: string }>(
-        `SELECT question_id FROM exam_paper_items WHERE paper_id = $1 ORDER BY seq_no ASC`,
+      const itemRes = await client.query<{
+        question_id: string;
+        question_type: "single" | "multiple" | "blank";
+        content_version: number;
+      }>(
+        `SELECT i.question_id, q.question_type, q.content_version
+         FROM exam_paper_items i
+         JOIN questions q ON q.id = i.question_id
+         WHERE i.paper_id = $1
+         ORDER BY i.seq_no ASC`,
         [paper_id]
       );
       if (itemRes.rows.length === 0) {
         throw Object.assign(new Error("试卷内暂无题目"), { status: 400 });
       }
 
+      const maxPerQ = itemRes.rows.map((r) =>
+        r.question_type === "single" ? sScore : r.question_type === "multiple" ? mScore : bScore
+      );
+      const paperMaxScore = round2(maxPerQ.reduce((a, b) => a + b, 0));
+
       const rRes = await client.query<{ id: string }>(
-        `INSERT INTO paper_pilot_runs (paper_id, tester_id, status, total_count)
-         VALUES ($1, $2, 'assigned', $3)
+        `INSERT INTO paper_pilot_runs (paper_id, tester_id, status, total_count, max_score, pass_score)
+         VALUES ($1, $2, 'assigned', $3, $4, $5)
          RETURNING id`,
-        [paper_id, tester_id, itemRes.rows.length]
+        [paper_id, tester_id, itemRes.rows.length, paperMaxScore, passScore]
       );
       const rid = Number(rRes.rows[0].id);
 
       const qIds = itemRes.rows.map((r) => Number(r.question_id));
+      const qVers = itemRes.rows.map((r) => Number(r.content_version || 1));
       await client.query(
-        `INSERT INTO paper_pilot_answers (run_id, question_id)
-         SELECT $1, unnest($2::bigint[])`,
-        [rid, qIds]
+        `INSERT INTO paper_pilot_answers (run_id, question_id, question_content_version, max_score)
+         SELECT $1, u.qid, u.ver, u.ms
+         FROM unnest($2::bigint[], $3::int[], $4::numeric[]) AS u(qid, ver, ms)`,
+        [rid, qIds, qVers, maxPerQ]
       );
 
       if (pRes.rows[0].status === "draft") {

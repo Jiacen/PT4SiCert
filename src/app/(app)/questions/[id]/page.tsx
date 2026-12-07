@@ -15,6 +15,7 @@ import {
   Ban,
   Clock,
   UserCheck,
+  Sparkles,
 } from "lucide-react";
 import QuestionEditor, { InitialQuestionData, OptionState } from "@/components/QuestionEditor";
 import { hasPermission } from "@/lib/permissions";
@@ -43,9 +44,23 @@ interface AuditLogItem {
 
 interface UserOption {
   id: number;
-  username: string;
+  username?: string;
   display_name: string;
   is_active: boolean;
+}
+
+interface QuestionPerformance {
+  sample_count: number;
+  avg_score_rate_pct: number | null;
+  full_correct_rate_pct: number | null;
+  partial_rate_pct: number | null;
+  avg_elapsed_seconds: number | null;
+  disputed_count: number;
+  min_sample_size: number;
+  suggested_difficulty: "easy" | "medium" | "hard" | null;
+  reason: string | null;
+  suspect_wrong_key: boolean;
+  multi_partial_warn: boolean;
 }
 
 interface QuestionDetail extends InitialQuestionData {
@@ -64,9 +79,13 @@ interface QuestionDetail extends InitialQuestionData {
   bad_count: number;
   quality_summary: string;
   exposure_count: number;
+  content_version?: number;
+  performance?: QuestionPerformance;
   courses: Array<{ id: number; code: string; title: string }>;
   audit_logs: AuditLogItem[];
 }
+
+const DIFF_LABEL: Record<string, string> = { easy: "简单", medium: "普通", hard: "困难" };
 
 export default function QuestionDetailPage() {
   const params = useParams<{ id: string }>();
@@ -271,11 +290,45 @@ export default function QuestionDetailPage() {
   const qm = QUALITY_META[detail.quality_summary] || QUALITY_META.neutral;
   const showControlBar = perms.canAdjudicate || perms.canLockRetire || perms.canReassign;
 
-  const canEditThisQuestion = Boolean(
+  const isEditorAdmin = Boolean(currentUser && hasPermission(currentUser, "question:edit_any"));
+  const isOwnerAuthor = Boolean(
     currentUser &&
-      (hasPermission(currentUser, "question:edit_any") ||
-        (currentUser.id === detail.author_id && hasPermission(currentUser, "question:create_own")))
+      !isEditorAdmin &&
+      currentUser.id === detail.author_id &&
+      hasPermission(currentUser, "question:create_own")
   );
+  const canEditThisQuestion = Boolean(
+    isEditorAdmin || (isOwnerAuthor && detail.review_status !== "retired")
+  );
+
+  async function handleAdoptSuggestedDifficulty(targetDiff: "easy" | "medium" | "hard") {
+    if (!detail) return;
+    setBusyAction(true);
+    setActionMsg(null);
+    try {
+      const res = await fetch("/api/questions/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_difficulty",
+          question_ids: [detail.id],
+          difficulty: targetDiff,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "调整难度失败");
+      if (d.skipped_locked > 0) {
+        setActionMsg({ type: "err", text: "该题已锁定，请先解锁后再采纳难度建议" });
+      } else {
+        setActionMsg({ type: "ok", text: `已采纳建议，将难度调整为「${DIFF_LABEL[targetDiff]}」` });
+        await loadDetail();
+      }
+    } catch (e) {
+      setActionMsg({ type: "err", text: e instanceof Error ? e.message : "操作失败" });
+    } finally {
+      setBusyAction(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -314,6 +367,76 @@ export default function QuestionDetailPage() {
             <span>退回修改意见：{detail.revision_comment}</span>
           </div>
         )}
+
+        {isOwnerAuthor && detail.review_status === "approved" && !detail.is_locked && (
+          <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              提示：当前题目已通过审核。若你修改并保存，系统将自动把状态退回为「待审核」由管理员重新复核。
+            </span>
+          </div>
+        )}
+
+        {isOwnerAuthor && detail.review_status === "retired" && (
+          <div className="rounded border border-slate-300 bg-slate-100 px-3 py-2 text-xs text-slate-700 flex items-center gap-2">
+            <Ban className="w-4 h-4 shrink-0" />
+            <span>该题目已被管理员停用，当前仅可只读查看；如需恢复请联系审核管理员。</span>
+          </div>
+        )}
+
+        {detail.performance &&
+          (detail.performance.sample_count > 0 || detail.performance.disputed_count > 0) && (
+            <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3.5 py-2.5 text-xs flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-slate-700">
+                <span className="inline-flex items-center gap-1 font-semibold text-teal-900">
+                  <Sparkles className="w-3.5 h-3.5 text-[#007a7c]" />
+                  当前版本(v{detail.content_version || 1})内部实测：
+                </span>
+                <span>
+                  有效样本 <b>{detail.performance.sample_count}</b> 人
+                  {detail.performance.disputed_count > 0
+                    ? `（另排除争议 ${detail.performance.disputed_count} 次）`
+                    : ""}
+                </span>
+                {detail.performance.avg_score_rate_pct !== null && (
+                  <span>
+                    得分率 <b>{detail.performance.avg_score_rate_pct}%</b>
+                  </span>
+                )}
+                {detail.performance.avg_elapsed_seconds !== null && (
+                  <span>均耗 {detail.performance.avg_elapsed_seconds}s</span>
+                )}
+                {detail.performance.suspect_wrong_key && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-semibold">
+                    疑似答案/题干有误
+                  </span>
+                )}
+                {detail.performance.multi_partial_warn && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                    多选漏选集中
+                  </span>
+                )}
+                {detail.performance.suggested_difficulty && (
+                  <span className="text-[#007a7c] font-semibold">
+                    → 建议调为「{DIFF_LABEL[detail.performance.suggested_difficulty]}」
+                  </span>
+                )}
+              </div>
+              {detail.performance.suggested_difficulty &&
+                (perms.canAdjudicate || isEditorAdmin) && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      handleAdoptSuggestedDifficulty(detail.performance!.suggested_difficulty!)
+                    }
+                    className="px-2.5 py-1 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    一键采纳为「{DIFF_LABEL[detail.performance.suggested_difficulty]}」
+                  </button>
+                )}
+            </div>
+          )}
 
         {detail.legacy_keywords && (
           <div className="text-xs text-slate-500 flex items-center gap-1.5">

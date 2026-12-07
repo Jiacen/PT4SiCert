@@ -1,20 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
+import { parseSafeInt } from "@/lib/scoring";
 
 export async function GET(req: NextRequest) {
   const auth = await requireApiPermission("review:vote");
   if (auth.error) return auth.error;
 
   const { searchParams } = new URL(req.url);
-  const subjectId = Number(searchParams.get("subject_id") || 0);
-  const topicId = Number(searchParams.get("topic_id") || 0);
+  const subjectId = parseSafeInt(searchParams.get("subject_id"), 0, 0, 100000000);
+  const topicId = parseSafeInt(searchParams.get("topic_id"), 0, 0, 100000000);
   const reviewStatus = searchParams.get("review_status") || "all_active";
   const unvotedOnly = searchParams.get("unvoted_only") !== "false";
-  const limit = Math.min(50, Math.max(1, Number(searchParams.get("limit") || 20)));
+  const limit = parseSafeInt(searchParams.get("limit"), 20, 1, 50);
 
   const params: unknown[] = [auth.user.id];
-  const where: string[] = [`q.review_status IN ('pending', 'approved')`];
+  // 禁止自评：众评队列默认排除本人提交的题目
+  const where: string[] = [`q.review_status IN ('pending', 'approved')`, `q.author_id <> $1`];
 
   if (reviewStatus === "pending" || reviewStatus === "approved") {
     params.push(reviewStatus);
@@ -53,6 +55,7 @@ export async function GET(req: NextRequest) {
     neutral_count: number;
     bad_count: number;
     quality_summary: string;
+    content_version: number;
     author_name: string;
     my_vote: string | null;
     my_comment: string | null;
@@ -61,6 +64,7 @@ export async function GET(req: NextRequest) {
             q.topic_id, t.name AS topic_name, q.question_type, q.difficulty,
             q.stem, q.stem_media_ids, q.correct_answer, q.analysis, q.analysis_media_ids,
             q.review_status, q.good_count, q.neutral_count, q.bad_count, q.quality_summary,
+            q.content_version,
             u.display_name AS author_name,
             my_rev.vote AS my_vote, my_rev.comment AS my_comment
      FROM questions q
@@ -113,6 +117,7 @@ export async function GET(req: NextRequest) {
       id: Number(r.id),
       subject_id: Number(r.subject_id),
       topic_id: Number(r.topic_id),
+      content_version: Number(r.content_version || 1),
       stem_media_ids: (r.stem_media_ids || []).map(Number),
       analysis_media_ids: (r.analysis_media_ids || []).map(Number),
       options: optsByQ.get(Number(r.id)) || [],

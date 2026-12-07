@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/auth";
+import { hasAnyPermission } from "@/lib/permissions";
 import { saveMediaBuffer } from "@/lib/media";
 
 export async function POST(req: NextRequest) {
   const auth = await requireApiUser();
   if (auth.error) return auth.error;
+  if (!hasAnyPermission(auth.user, ["question:create_own", "question:edit_any", "question:import"])) {
+    return NextResponse.json({ error: "当前角色无权上传题库图片" }, { status: 403 });
+  }
 
   try {
     const contentType = req.headers.get("content-type") || "";

@@ -85,6 +85,10 @@ export async function GET(
       correct_count: number;
       total_count: number;
       flagged_count: number;
+      obtained_score: string;
+      max_score: string;
+      pass_score: string;
+      is_passed: boolean | null;
       started_at: string | null;
       completed_at: string | null;
       created_at: string;
@@ -189,6 +193,10 @@ export async function GET(
       ...r,
       id: Number(r.id),
       tester_id: Number(r.tester_id),
+      obtained_score: Number(r.obtained_score ?? 0),
+      max_score: Number(r.max_score ?? 100),
+      pass_score: Number(r.pass_score ?? 60),
+      is_passed: r.is_passed,
     })),
     flagged_items: flaggedItems,
   });
