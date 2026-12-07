@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Plus,
@@ -30,6 +31,7 @@ interface QuestionListItem {
   author_name: string;
   review_status: string;
   is_locked: boolean;
+  has_unresolved_dispute?: boolean;
   quality_summary: string;
   exposure_count: number;
   mutex_group_name: string | null;
@@ -72,10 +74,70 @@ const QUALITY_META: Record<string, { label: string; cls: string }> = {
   bad: { label: "不好", cls: "bg-rose-50 text-rose-700 border-rose-200" },
 };
 
-export default function QuestionsPage() {
+interface StatusCounts {
+  all: number;
+  approved: number;
+  pending: number;
+  disputed: number;
+  needs_revision: number;
+  draft: number;
+  retired: number;
+}
+
+const STATUS_PILLS: Array<{ key: string; countKey: keyof StatusCounts; label: string; activeCls: string }> = [
+  { key: "", countKey: "all", label: "全部", activeCls: "bg-[#007a7c] text-white border-[#007a7c]" },
+  { key: "approved", countKey: "approved", label: "已审核", activeCls: "bg-emerald-600 text-white border-emerald-600" },
+  { key: "pending", countKey: "pending", label: "待审核", activeCls: "bg-amber-600 text-white border-amber-600" },
+  { key: "disputed", countKey: "disputed", label: "分歧待复核", activeCls: "bg-red-600 text-white border-red-600" },
+  { key: "needs_revision", countKey: "needs_revision", label: "待修改", activeCls: "bg-rose-600 text-white border-rose-600" },
+  { key: "draft", countKey: "draft", label: "草稿", activeCls: "bg-slate-600 text-white border-slate-600" },
+  { key: "retired", countKey: "retired", label: "已停用", activeCls: "bg-slate-700 text-white border-slate-700" },
+];
+
+function buildQuestionsUrl(params: {
+  q: string;
+  subjectId: string;
+  topicId: string;
+  questionType: string;
+  difficulty: string;
+  reviewStatus: string;
+  qualitySummary: string;
+  hasMedia: boolean;
+  page: number;
+}): string {
+  const sp = new URLSearchParams();
+  if (params.q.trim()) sp.set("q", params.q.trim());
+  if (params.subjectId) sp.set("subject_id", params.subjectId);
+  if (params.topicId) sp.set("topic_id", params.topicId);
+  if (params.questionType) sp.set("question_type", params.questionType);
+  if (params.difficulty) sp.set("difficulty", params.difficulty);
+  if (params.reviewStatus) sp.set("review_status", params.reviewStatus);
+  if (params.qualitySummary) sp.set("quality_summary", params.qualitySummary);
+  if (params.hasMedia) sp.set("has_media", "true");
+  if (params.page > 1) sp.set("page", String(params.page));
+  const qs = sp.toString();
+  return qs ? `/questions?${qs}` : "/questions";
+}
+
+function QuestionsInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
   const [items, setItems] = useState<QuestionListItem[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const [statusCounts, setStatusCounts] = useState<StatusCounts>({
+    all: 0,
+    approved: 0,
+    pending: 0,
+    disputed: 0,
+    needs_revision: 0,
+    draft: 0,
+    retired: 0,
+  });
+  const [page, setPage] = useState(() => {
+    const p = Number(searchParams.get("page") || "1");
+    return Number.isInteger(p) && p > 0 ? p : 1;
+  });
   const pageSize = 25;
   const [loading, setLoading] = useState(true);
 
@@ -83,15 +145,34 @@ export default function QuestionsPage() {
   const [topics, setTopics] = useState<DictTopic[]>([]);
   const [users, setUsers] = useState<DictUser[]>([]);
 
-  // Filters
-  const [q, setQ] = useState("");
-  const [subjectId, setSubjectId] = useState("");
-  const [topicId, setTopicId] = useState("");
-  const [questionType, setQuestionType] = useState("");
-  const [difficulty, setDifficulty] = useState("");
-  const [reviewStatus, setReviewStatus] = useState("");
-  const [qualitySummary, setQualitySummary] = useState("");
-  const [hasMedia, setHasMedia] = useState(false);
+  // Filters (initialized from URL so returning from detail page restores position)
+  const [q, setQ] = useState(() => searchParams.get("q") || "");
+  const [subjectId, setSubjectId] = useState(() => searchParams.get("subject_id") || "");
+  const [topicId, setTopicId] = useState(() => searchParams.get("topic_id") || "");
+  const [questionType, setQuestionType] = useState(() => searchParams.get("question_type") || "");
+  const [difficulty, setDifficulty] = useState(() => searchParams.get("difficulty") || "");
+  const [reviewStatus, setReviewStatus] = useState(() => searchParams.get("review_status") || "");
+  const [qualitySummary, setQualitySummary] = useState(
+    () => searchParams.get("quality_summary") || ""
+  );
+  const [hasMedia, setHasMedia] = useState(() => searchParams.get("has_media") === "true");
+
+  const currentListUrl = useMemo(
+    () =>
+      buildQuestionsUrl({
+        q,
+        subjectId,
+        topicId,
+        questionType,
+        difficulty,
+        reviewStatus,
+        qualitySummary,
+        hasMedia,
+        page,
+      }),
+    [q, subjectId, topicId, questionType, difficulty, reviewStatus, qualitySummary, hasMedia, page]
+  );
+  const fromParam = encodeURIComponent(currentListUrl);
 
   // Batch selection & permissions
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -152,6 +233,9 @@ export default function QuestionsPage() {
       if (seq !== reqSeqRef.current) return;
       setItems(data.items || []);
       setTotal(data.total || 0);
+      if (data.status_counts) {
+        setStatusCounts(data.status_counts);
+      }
       setSelectedIds([]);
     } catch (err) {
       if ((err as { name?: string })?.name === "AbortError") return;
@@ -164,10 +248,11 @@ export default function QuestionsPage() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
+      router.replace(currentListUrl, { scroll: false });
       loadQuestions();
     }, 180);
     return () => clearTimeout(timer);
-  }, [loadQuestions]);
+  }, [loadQuestions, currentListUrl, router]);
 
   function toggleAll() {
     if (selectedIds.length === items.length) {
@@ -200,6 +285,7 @@ export default function QuestionsPage() {
         ? `；另有 ${data.skipped_locked} 道已锁定题已跳过`
         : "";
     setFeedback({ type: "ok", text: `${okMsg}（影响 ${data.affected} 题${skippedNote}）` });
+    window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
     await loadQuestions();
   }
 
@@ -211,7 +297,7 @@ export default function QuestionsPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">题库管理</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            支持短编号（如 Q-S1200-0001）与全文秒查、多维筛选、批量指派提交人与锁定防误改
+            支持短编号（如 Q-1200-0001）与全文秒查、多维筛选、批量指派提交人与锁定防误改
           </p>
         </div>
         {perms.canCreate && (
@@ -226,6 +312,36 @@ export default function QuestionsPage() {
 
       {/* 筛选栏 */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+        {/* 状态快捷胶囊（含实时计数，让已停用/待审核/待修改等状态一目了然） */}
+        <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-100 text-xs">
+          <span className="text-slate-500 font-medium mr-1">状态视图：</span>
+          {STATUS_PILLS.map((pill) => {
+            const active = reviewStatus === pill.key;
+            const cnt = statusCounts[pill.countKey];
+            return (
+              <button
+                key={pill.key || "all"}
+                type="button"
+                onClick={() => {
+                  setReviewStatus(pill.key);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-full border cursor-pointer transition-colors tabular-nums ${
+                  active
+                    ? `${pill.activeCls} font-medium`
+                    : pill.key === "disputed" && cnt > 0
+                    ? "bg-rose-50 text-rose-700 border-rose-200 hover:border-rose-400 font-medium"
+                    : cnt > 0
+                    ? "bg-white text-slate-700 border-slate-300 hover:border-teal-400"
+                    : "bg-slate-50 text-slate-400 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                {pill.label} ({cnt})
+              </button>
+            );
+          })}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-64">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -316,6 +432,7 @@ export default function QuestionsPage() {
             <option value="">全部审核状态</option>
             <option value="approved">已审核</option>
             <option value="pending">待审核</option>
+            <option value="disputed">分歧待复核</option>
             <option value="needs_revision">待修改</option>
             <option value="draft">草稿</option>
             <option value="retired">已停用</option>
@@ -517,8 +634,12 @@ export default function QuestionsPage() {
                   label: item.review_status,
                   cls: "bg-slate-100 text-slate-600 border-slate-200",
                 };
+                const isRetired = item.review_status === "retired";
                 return (
-                  <tr key={item.id} className="hover:bg-slate-50/80">
+                  <tr
+                    key={item.id}
+                    className={isRetired ? "bg-slate-50/70 hover:bg-slate-100/70 text-slate-500" : "hover:bg-slate-50/80"}
+                  >
                     {(perms.canManage || perms.canLock) && (
                       <td className="px-3 py-2.5 align-top">
                         <input
@@ -530,8 +651,10 @@ export default function QuestionsPage() {
                     )}
                     <td className="px-3 py-2.5 align-top">
                       <Link
-                        href={`/questions/${item.id}`}
-                        className="font-mono text-xs font-semibold text-[#007a7c] hover:underline block"
+                        href={`/questions/${item.id}?from=${fromParam}`}
+                        className={`font-mono text-xs font-semibold hover:underline block ${
+                          isRetired ? "text-slate-500 hover:text-[#007a7c]" : "text-[#007a7c]"
+                        }`}
                       >
                         {item.short_code}
                       </Link>
@@ -556,8 +679,10 @@ export default function QuestionsPage() {
                     </td>
                     <td className="px-3 py-2.5 align-top max-w-lg">
                       <Link
-                        href={`/questions/${item.id}`}
-                        className="text-slate-900 hover:text-[#007a7c] line-clamp-2 leading-snug block"
+                        href={`/questions/${item.id}?from=${fromParam}`}
+                        className={`hover:text-[#007a7c] line-clamp-2 leading-snug block ${
+                          isRetired ? "text-slate-500 line-through decoration-slate-300" : "text-slate-900"
+                        }`}
                       >
                         {item.stem}
                       </Link>
@@ -579,18 +704,25 @@ export default function QuestionsPage() {
                         {DIFF_LABEL[item.difficulty]}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 align-top text-xs space-x-1">
-                      <span className={`inline-block px-1.5 py-0.5 rounded border ${st.cls}`}>
-                        {st.label}
-                      </span>
-                      {(() => {
-                        const qm = QUALITY_META[item.quality_summary] || QUALITY_META.neutral;
-                        return (
-                          <span className={`inline-block px-1.5 py-0.5 rounded border ${qm.cls}`}>
-                            {qm.label}
+                    <td className="px-3 py-2.5 align-top text-xs">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`inline-block px-1.5 py-0.5 rounded border ${st.cls}`}>
+                          {st.label}
+                        </span>
+                        {item.has_unresolved_dispute && !isRetired && (
+                          <span className="inline-block px-1.5 py-0.5 rounded border bg-red-50 text-red-700 border-red-300 font-medium">
+                            分歧待复核
                           </span>
-                        );
-                      })()}
+                        )}
+                        {(() => {
+                          const qm = QUALITY_META[item.quality_summary] || QUALITY_META.neutral;
+                          return (
+                            <span className={`inline-block px-1.5 py-0.5 rounded border ${qm.cls}`}>
+                              {qm.label}
+                            </span>
+                          );
+                        })()}
+                      </div>
                     </td>
                     <td className="px-3 py-2.5 align-top text-xs text-slate-600">
                       {item.author_name}
@@ -626,5 +758,13 @@ export default function QuestionsPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function QuestionsPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-slate-400">正在加载题库管理...</div>}>
+      <QuestionsInner />
+    </Suspense>
   );
 }

@@ -74,11 +74,11 @@ const SUBJECTS: SubjectSeed[] = [
       "维护与故障诊断",
     ],
   },
-  { group: "PLC 控制系统", code: "S1200", name: "S7-1200 (含 G2)", topics: PLC_STD_TOPICS },
-  { group: "PLC 控制系统", code: "S1500", name: "S7-1500", topics: PLC_STD_TOPICS },
+  { group: "PLC 控制系统", code: "1200", name: "S7-1200 (含 G2)", topics: PLC_STD_TOPICS },
+  { group: "PLC 控制系统", code: "1500", name: "S7-1500", topics: PLC_STD_TOPICS },
   {
     group: "PLC 控制系统",
-    code: "S1500F",
+    code: "1500F",
     name: "S7-1500F",
     topics: [
       "基本硬件功能（含 F-CPU / F-I/O）",
@@ -90,7 +90,7 @@ const SUBJECTS: SubjectSeed[] = [
   },
   {
     group: "PLC 控制系统",
-    code: "S1500T",
+    code: "1500T",
     name: "S7-1500T",
     topics: [
       "基本硬件功能",
@@ -100,7 +100,7 @@ const SUBJECTS: SubjectSeed[] = [
       "维护与故障诊断",
     ],
   },
-  { group: "PLC 控制系统", code: "S300", name: "S7-300 / 400", topics: PLC_STD_TOPICS },
+  { group: "PLC 控制系统", code: "300_400", name: "S7-300 / 400", topics: PLC_STD_TOPICS },
   { group: "PLC 控制系统", code: "TIA", name: "TIA Portal 通用知识", topics: PLATFORM_COMMON_TOPICS },
   { group: "PLC 控制系统", code: "STEP7", name: "SIMATIC Manager 通用知识", topics: PLATFORM_COMMON_TOPICS },
   {
@@ -113,7 +113,7 @@ const SUBJECTS: SubjectSeed[] = [
   // 2. HMI 与 SCADA
   {
     group: "HMI 与 SCADA",
-    code: "BASIC",
+    code: "HMI-B",
     name: "Basic 精简系列面板",
     topics: [
       "硬件、选型与软件环境",
@@ -125,7 +125,7 @@ const SUBJECTS: SubjectSeed[] = [
   },
   {
     group: "HMI 与 SCADA",
-    code: "COMFORT",
+    code: "HMI-C",
     name: "Comfort 精智系列面板",
     topics: [
       "硬件、选型与软件环境",
@@ -137,7 +137,7 @@ const SUBJECTS: SubjectSeed[] = [
   },
   {
     group: "HMI 与 SCADA",
-    code: "WINCCU",
+    code: "UNIFIED",
     name: "WinCC Unified",
     topics: [
       "硬件、选型与软件环境",
@@ -197,8 +197,8 @@ const SUBJECTS: SubjectSeed[] = [
   },
 
   // 4. 数控系统
-  { group: "数控系统", code: "N840D", name: "SINUMERIK 840D SL", topics: CNC_STD_TOPICS },
-  { group: "数控系统", code: "SNONE", name: "SINUMERIK ONE", topics: CNC_STD_TOPICS },
+  { group: "数控系统", code: "SINU-840", name: "SINUMERIK 840D SL", topics: CNC_STD_TOPICS },
+  { group: "数控系统", code: "SINU-ONE", name: "SINUMERIK ONE", topics: CNC_STD_TOPICS },
 
   // 5. 驱动与运动控制
   { group: "驱动与运动控制", code: "G120", name: "SINAMICS G120", topics: SINAMICS_STD_TOPICS },
@@ -219,7 +219,7 @@ const SUBJECTS: SubjectSeed[] = [
   },
   { group: "驱动与运动控制", code: "V20", name: "SINAMICS V20", topics: SINAMICS_STD_TOPICS },
   { group: "驱动与运动控制", code: "V90", name: "SINAMICS V90", topics: SINAMICS_STD_TOPICS },
-  { group: "驱动与运动控制", code: "S210", name: "SINAMICS S200 / S210", topics: SINAMICS_STD_TOPICS },
+  { group: "驱动与运动控制", code: "S200", name: "SINAMICS S200 / S210", topics: SINAMICS_STD_TOPICS },
   { group: "驱动与运动控制", code: "S120", name: "SINAMICS S120", topics: SINAMICS_STD_TOPICS },
   { group: "驱动与运动控制", code: "SIMOTION", name: "SIMOTION", topics: [] },
   {
@@ -460,7 +460,7 @@ const PRESET_BLUEPRINTS: BlueprintSeed[] = [
     ],
   },
   {
-    code: "KAAS-S1200-SYS",
+    code: "KAAS-1200-SYS",
     name: "中型电气自动化以及系统认证 S7-1200（初级）",
     description: "KAAS 官方 70 题标准蓝图（S7-1200 + Basic 面板 + G120 系统认证）",
     rules: [
@@ -472,7 +472,7 @@ const PRESET_BLUEPRINTS: BlueprintSeed[] = [
     ],
   },
   {
-    code: "KAAS-S1200",
+    code: "KAAS-1200",
     name: "中型电气自动化认证 S7-1200（初级）",
     description: "KAAS 官方 70 题标准蓝图（S7-1200 单产品认证）",
     rules: [

@@ -4,6 +4,7 @@ import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission, requireApiUser } from "@/lib/auth";
 import { hasAnyPermission } from "@/lib/permissions";
 import { calcTotalPaperScore } from "@/lib/scoring";
+import { loadAutoAvoidConflictMap } from "@/lib/paper-similarity";
 
 export async function GET() {
   const auth = await requireApiUser();
@@ -58,6 +59,7 @@ const generateSchema = z.object({
   title: z.string().trim().min(2, "请输入试卷标题").max(160),
   avoid_paper_ids: z.array(z.number().int().positive()).optional().default([]),
   export_as_indefinite: z.boolean().optional(),
+  avoid_similar_in_paper: z.boolean().optional().default(true),
 });
 
 interface PoolQuestion {
@@ -200,6 +202,12 @@ export async function POST(req: NextRequest) {
 
       const usedQIds = new Set<number>();
       const usedMutexGroups = new Set<number>();
+      const autoAvoidedQIds = new Set<number>();
+      const avoidSimilar = d.avoid_similar_in_paper;
+      const { conflictMap } = await loadAutoAvoidConflictMap(
+        allPool.map((q) => q.id),
+        client
+      );
       const picked: Array<{ question: PoolQuestion; ruleIndex: number }> = [];
       const warnings: string[] = [];
 
@@ -290,6 +298,12 @@ export async function POST(req: NextRequest) {
       };
       let diffFallbackCount = 0;
 
+      const scoreByType: Record<"single" | "multiple" | "blank", number> = {
+        single: Number(bp.score_single ?? 1),
+        multiple: Number(bp.score_multiple ?? 2),
+        blank: Number(bp.score_blank ?? 2),
+      };
+
       // 按库存最紧缺的考点优先抽题，防止宽泛考点抢走独占考点的稀缺题
       const drawOrder = [...ruleMeta].sort(
         (a, b) => a.availTotal / Math.max(1, a.need) - b.availTotal / Math.max(1, b.need)
@@ -316,7 +330,9 @@ export async function POST(req: NextRequest) {
               q.subject_id === sid &&
               (tSet.size === 0 || tSet.has(q.topic_id)) &&
               !usedQIds.has(q.id) &&
-              (q.mutex_group_id === null || !usedMutexGroups.has(q.mutex_group_id))
+              (!avoidSimilar ||
+                (!autoAvoidedQIds.has(q.id) &&
+                  (q.mutex_group_id === null || !usedMutexGroups.has(q.mutex_group_id))))
           );
 
         for (const qt of typesOrder) {
@@ -324,9 +340,23 @@ export async function POST(req: NextRequest) {
           while (remainingForType > 0) {
             let candsOfType = eligible().filter((q) => q.question_type === qt);
             if (candsOfType.length === 0) {
-              // 若因互斥/重叠导致该考点此题型不足，尝试在本考点用其他可用题型兜底并告警
+              // 若因相似避撞或题型偏斜导致该考点此题型不足，尝试在本考点用其他可用题型兜底并告警
               const fallbackAny = eligible();
               if (fallbackAny.length === 0) {
+                const rawUnusedExists = allPool.some(
+                  (q) =>
+                    q.subject_id === sid &&
+                    (tSet.size === 0 || tSet.has(q.topic_id)) &&
+                    !usedQIds.has(q.id)
+                );
+                if (avoidSimilar && rawUnusedExists) {
+                  throw Object.assign(
+                    new Error(
+                      `考点「${rule.display_label || rule.subject_name}」在开启「同卷自动避开相似/变式题」后可用题不足（还差 ${remainingForType} 题）。如需强行组卷，可在弹窗中取消勾选「同卷自动避开相似/变式题」后重试。`
+                    ),
+                    { status: 400 }
+                  );
+                }
                 throw Object.assign(
                   new Error(
                     `考点「${rule.display_label || rule.subject_name}」库存不足：已审核「${
@@ -336,7 +366,11 @@ export async function POST(req: NextRequest) {
                   { status: 400 }
                 );
               }
-              candsOfType = fallbackAny;
+              // 优先使用同分值题型替补，确保整卷满分保持 100 分
+              const sameScoreFallback = fallbackAny.filter(
+                (q) => Math.abs(scoreByType[q.question_type] - scoreByType[qt]) < 1e-6
+              );
+              candsOfType = sameScoreFallback.length > 0 ? sameScoreFallback : fallbackAny;
               warnings.push(
                 `考点「${rule.display_label || rule.subject_name}」因题型库存偏斜，部分题目已用同考点其他题型补足`
               );
@@ -359,6 +393,10 @@ export async function POST(req: NextRequest) {
             const chosen = matching[0];
             usedQIds.add(chosen.id);
             if (chosen.mutex_group_id !== null) usedMutexGroups.add(chosen.mutex_group_id);
+            const simNeighbors = conflictMap.get(chosen.id);
+            if (simNeighbors) {
+              for (const nid of simNeighbors.keys()) autoAvoidedQIds.add(nid);
+            }
             topicPickedCount.set(chosen.topic_id, (topicPickedCount.get(chosen.topic_id) || 0) + 1);
             if (paperDiffQuota[chosen.difficulty] > 0) {
               paperDiffQuota[chosen.difficulty]--;
@@ -377,6 +415,22 @@ export async function POST(req: NextRequest) {
         warnings.push(
           `因题池各难度库存分布限制，有 ${diffFallbackCount} 道题使用了相邻难度替补`
         );
+      }
+
+      if (!avoidSimilar) {
+        let collisionPairs = 0;
+        for (let i = 0; i < picked.length; i++) {
+          const nb = conflictMap.get(picked[i].question.id);
+          if (!nb) continue;
+          for (let j = i + 1; j < picked.length; j++) {
+            if (nb.has(picked[j].question.id)) collisionPairs++;
+          }
+        }
+        if (collisionPairs > 0) {
+          warnings.push(
+            `本次已手动关闭「同卷自动避开相似/变式题」，整卷包含 ${collisionPairs} 对相似/变式题，可使用「单题换题」微调`
+          );
+        }
       }
 
       // 4. Sort final paper: single -> multiple -> blank
@@ -408,6 +462,7 @@ export async function POST(req: NextRequest) {
       const snapshot = {
         blueprint_code: bp.code,
         blueprint_name: bp.name,
+        avoid_similar_in_paper: avoidSimilar,
         rules: rulesRes.rows.map((r) => ({
           sort_order: r.sort_order,
           display_label: r.display_label,
@@ -432,6 +487,14 @@ export async function POST(req: NextRequest) {
       const actualM = picked.filter((p) => p.question.question_type === "multiple").length;
       const actualB = picked.filter((p) => p.question.question_type === "blank").length;
       const totalScore = calcTotalPaperScore(actualS, actualM, actualB, scoreSingle, scoreMultiple, scoreBlank);
+      if (Math.abs(totalScore - 100) > 1e-6) {
+        throw Object.assign(
+          new Error(
+            `当前题库题型库存不足，替补后卷面满分为 ${totalScore} 分（系统要求卷面满分严格等于 100 分），请补充对应题型题库或调整组卷模板`
+          ),
+          { status: 400 }
+        );
+      }
 
       const pRes = await client.query<{ id: string }>(
         `INSERT INTO exam_papers (

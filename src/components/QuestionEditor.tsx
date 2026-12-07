@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ImagePlus,
@@ -77,6 +77,18 @@ interface DedupCandidate {
   ai_reason: string;
 }
 
+interface BlockedDedupHit {
+  source: "retired" | "blacklist";
+  match_type: "exact" | "fuzzy";
+  should_hard_block: boolean;
+  short_code: string;
+  stem_preview: string;
+  reason_type: string;
+  reason_display: string;
+  similarity: number;
+  message: string;
+}
+
 const OPTION_LABELS: Array<"A" | "B" | "C" | "D" | "E" | "F" | "G" | "H"> = [
   "A",
   "B",
@@ -101,13 +113,17 @@ export default function QuestionEditor({
   defaultSubjectId,
   resubmitAfterEdit = false,
   readOnly = false,
+  canSaveAndApprove = false,
+  nextQueueAction = null,
   onSaved,
 }: {
   initial?: InitialQuestionData;
   defaultSubjectId?: number;
   resubmitAfterEdit?: boolean;
   readOnly?: boolean;
-  onSaved?: () => void;
+  canSaveAndApprove?: boolean;
+  nextQueueAction?: { label: string; onClick: () => void } | null;
+  onSaved?: (meta?: { approved?: boolean }) => void;
 }) {
   const router = useRouter();
   const isEdit = Boolean(initial?.id);
@@ -127,6 +143,11 @@ export default function QuestionEditor({
   const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard">(
     initial?.difficulty || "medium"
   );
+  useEffect(() => {
+    if (initial?.difficulty) {
+      setDifficulty(initial.difficulty);
+    }
+  }, [initial?.id, initial?.difficulty]);
   const [stem, setStem] = useState(initial?.stem || "");
   const [stemMediaIds, setStemMediaIds] = useState<number[]>(initial?.stem_media_ids || []);
   const [options, setOptions] = useState<OptionState[]>(
@@ -157,6 +178,7 @@ export default function QuestionEditor({
     ai_model: string | null;
     fallback_reason: string | null;
     candidates: DedupCandidate[];
+    blocked_hits?: BlockedDedupHit[];
   } | null>(null);
 
   useEffect(() => {
@@ -264,12 +286,17 @@ export default function QuestionEditor({
     setCorrectAnswer(Array.from(set).sort().join(""));
   }
 
-  async function runDedup(useAi: boolean) {
+  const dedupReqSeqRef = useRef(0);
+  const autoCheckedInitialRef = useRef(false);
+  const lastAutoSubjectRef = useRef<number>(initial?.subject_id || 0);
+
+  async function runDedup(useAi: boolean, silent = false) {
     if (stem.trim().length < 4) {
-      setError("请先输入至少 4 个字符的题干再查重");
+      if (!silent) setError("请先输入至少 4 个字符的题干再查重");
       return;
     }
-    setError("");
+    const seq = ++dedupReqSeqRef.current;
+    if (!silent) setError("");
     setDedupLoading(true);
     try {
       const optSummary = options
@@ -289,16 +316,38 @@ export default function QuestionEditor({
         }),
       });
       const data = await res.json();
+      if (seq !== dedupReqSeqRef.current) return;
       if (!res.ok) throw new Error(data.error || "查重失败");
       setDedupResult(data);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "查重失败");
+      if (seq !== dedupReqSeqRef.current) return;
+      if (!silent) setError(e instanceof Error ? e.message : "查重失败");
     } finally {
-      setDedupLoading(false);
+      if (seq === dedupReqSeqRef.current) {
+        setDedupLoading(false);
+      }
     }
   }
 
-  async function handleSubmit(saveAsDraft: boolean) {
+  // 自动毫秒级词法防撞查重：1) 打开「待审核」题目时自动查一次；2) 编辑页切换「产品/技术对象」时自动重查
+  useEffect(() => {
+    if (!isEdit || !subjectId || stem.trim().length < 4) return;
+    const isInitialPending =
+      !autoCheckedInitialRef.current && initial?.review_status === "pending";
+    const subjectSwitched =
+      lastAutoSubjectRef.current > 0 && lastAutoSubjectRef.current !== subjectId;
+    if (!isInitialPending && !subjectSwitched) return;
+
+    autoCheckedInitialRef.current = true;
+    lastAutoSubjectRef.current = subjectId;
+    const timer = setTimeout(() => {
+      runDedup(false, true);
+    }, 150);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEdit, subjectId, initial?.id, initial?.review_status]);
+
+  async function handleSubmit(saveAsDraft: boolean, approveAfterSave = false) {
     setError("");
     setSuccessMsg("");
     if (uploadingCount > 0) {
@@ -338,7 +387,9 @@ export default function QuestionEditor({
         external_author_name: externalAuthorName,
         mutex_group_id: initial?.mutex_group_id ?? null,
         review_status: isEdit
-          ? resubmitAfterEdit
+          ? approveAfterSave
+            ? "approved"
+            : resubmitAfterEdit
             ? "pending"
             : undefined
           : saveAsDraft
@@ -355,12 +406,22 @@ export default function QuestionEditor({
       if (!res.ok) throw new Error(data.error || "保存失败");
 
       if (isEdit) {
+        const codeNote =
+          data.short_code_changed && data.short_code
+            ? `（短编号已同步更新为 ${data.short_code}）`
+            : "";
         setSuccessMsg(
-          resubmitAfterEdit ? "已修改完成并重新提交审核" : "题目修改已保存并记录审计日志"
+          approveAfterSave
+            ? `修改已保存并审核通过${codeNote}`
+            : resubmitAfterEdit
+            ? `已修改完成并重新提交审核${codeNote}`
+            : `题目修改已保存并记录审计日志${codeNote}`
         );
-        if (onSaved) onSaved();
+        window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
+        if (onSaved) onSaved({ approved: approveAfterSave });
         router.refresh();
       } else {
+        window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
         router.push(`/questions/${data.id}`);
         router.refresh();
       }
@@ -905,35 +966,72 @@ export default function QuestionEditor({
           </div>
         </div>
 
-        {/* 底部保存按钮 */}
+        {/* 吸底保存操作条（免来回滚屏） */}
         {!isLocked && (
-          <div className="flex items-center justify-end gap-3">
-            {!isEdit && (
+          <div className="sticky bottom-3 z-10 bg-white/95 backdrop-blur border border-slate-200 rounded-lg px-4 py-2.5 shadow-md flex items-center justify-between gap-3 flex-wrap">
+            <div className="text-xs min-w-0 flex-1">
+              {error ? (
+                <span className="text-red-600 font-medium">{error}</span>
+              ) : successMsg ? (
+                <span className="inline-flex items-center gap-2.5 flex-wrap text-emerald-700 font-medium">
+                  <span>✓ {successMsg}</span>
+                  {nextQueueAction && (
+                    <button
+                      type="button"
+                      onClick={nextQueueAction.onClick}
+                      className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      {nextQueueAction.label} →
+                    </button>
+                  )}
+                </span>
+              ) : (
+                <span className="text-slate-400">修改题干、选项或答案后，可在此直接保存</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {!isEdit && (
+                <button
+                  type="button"
+                  disabled={saving || uploadingCount > 0}
+                  onClick={() => handleSubmit(true)}
+                  className="px-4 py-2 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  存为草稿
+                </button>
+              )}
               <button
                 type="button"
                 disabled={saving || uploadingCount > 0}
-                onClick={() => handleSubmit(true)}
-                className="px-4 py-2 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium disabled:opacity-60 cursor-pointer"
+                onClick={() => handleSubmit(false, false)}
+                className={`px-4 py-2 rounded text-sm font-medium disabled:opacity-60 cursor-pointer ${
+                  canSaveAndApprove
+                    ? "border border-[#007a7c] text-[#007a7c] bg-white hover:bg-teal-50"
+                    : "bg-[#007a7c] hover:bg-[#005c5e] text-white"
+                }`}
               >
-                存为草稿
+                {uploadingCount > 0
+                  ? "图片上传中..."
+                  : saving
+                  ? "正在保存..."
+                  : resubmitAfterEdit
+                  ? "保存并重新提交审核"
+                  : isEdit
+                  ? "保存修改"
+                  : "提交入库（进入待审核）"}
               </button>
-            )}
-            <button
-              type="button"
-              disabled={saving || uploadingCount > 0}
-              onClick={() => handleSubmit(false)}
-              className="px-5 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-sm font-medium disabled:opacity-60 cursor-pointer"
-            >
-              {uploadingCount > 0
-                ? "图片上传中..."
-                : saving
-                ? "正在保存..."
-                : resubmitAfterEdit
-                ? "保存并重新提交审核"
-                : isEdit
-                ? "保存修改"
-                : "提交入库（进入待审核）"}
-            </button>
+              {isEdit && canSaveAndApprove && (
+                <button
+                  type="button"
+                  disabled={saving || uploadingCount > 0}
+                  onClick={() => handleSubmit(false, true)}
+                  className="px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  {saving ? "处理中..." : "保存修改并审核通过"}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -989,11 +1087,40 @@ export default function QuestionEditor({
                 )}
               </div>
 
-              {dedupResult.candidates.length === 0 ? (
+              {dedupResult.blocked_hits && dedupResult.blocked_hits.length > 0 && (
+                <div className="rounded-md border border-rose-300 bg-rose-50/80 p-2.5 space-y-1.5 text-xs">
+                  <div className="font-semibold text-rose-800 flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    命中已停用 / 历史淘汰黑名单（{dedupResult.blocked_hits.length} 条）
+                  </div>
+                  {dedupResult.blocked_hits.map((bh, idx) => (
+                    <div
+                      key={`${bh.source}-${bh.short_code}-${idx}`}
+                      className="rounded bg-white/90 border border-rose-200 px-2 py-1.5 space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-rose-800">
+                          {bh.short_code}
+                          <span className="ml-1 font-sans font-normal text-[11px] text-rose-600">
+                            （{bh.source === "retired" ? "已停用" : "黑名单"} · {Math.round(bh.similarity * 100)}%）
+                          </span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px]">
+                          {bh.reason_display}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 line-clamp-2">{bh.stem_preview}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {dedupResult.candidates.length === 0 &&
+              (!dedupResult.blocked_hits || dedupResult.blocked_hits.length === 0) ? (
                 <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded p-3">
                   未检测到相似历史题目，可放心录入。
                 </div>
-              ) : (
+              ) : dedupResult.candidates.length > 0 ? (
                 <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-0.5">
                   {dedupResult.candidates.map((c) => {
                     const badge =
@@ -1044,7 +1171,7 @@ export default function QuestionEditor({
                     );
                   })}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
         </div>

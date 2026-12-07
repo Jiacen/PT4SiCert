@@ -4,6 +4,7 @@ import { withTransaction } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText } from "@/lib/normalize";
+import { formatRetireReason } from "@/lib/retire-reasons";
 import { getAnalyticsThresholds } from "@/lib/thresholds";
 
 const STATUS_ZH: Record<string, string> = {
@@ -37,6 +38,10 @@ const batchSchema = z.discriminatedUnion("action", [
     question_ids: z.array(z.number().int().positive()).min(1),
     review_status: z.enum(["draft", "pending", "approved", "needs_revision", "retired"]),
     revision_comment: z.string().max(1000).optional(),
+    retire_reason_type: z
+      .enum(["duplicate", "out_of_scope", "outdated", "defective", "other"])
+      .optional(),
+    retire_reason_note: z.string().max(500).optional(),
     assign_author_id: z.number().int().positive().optional(),
   }),
   z.object({
@@ -157,7 +162,15 @@ export async function POST(req: NextRequest) {
       ) {
         return NextResponse.json({ error: "无权指派责任老师（提交人）" }, { status: 403 });
       }
-      const comment = cleanText(d.revision_comment || "");
+      const comment =
+        d.review_status === "retired"
+          ? d.retire_reason_type || d.retire_reason_note || d.revision_comment
+            ? formatRetireReason(
+                d.retire_reason_type,
+                cleanText(d.retire_reason_note || d.revision_comment || "")
+              )
+            : ""
+          : cleanText(d.revision_comment || "");
       if (d.review_status === "needs_revision" && !comment) {
         return NextResponse.json(
           { error: "退回修改时请填写明确的修改意见" },
@@ -176,7 +189,11 @@ export async function POST(req: NextRequest) {
           assignedName = uRes.rows[0].display_name;
         }
 
-        if (d.review_status === "approved") {
+        if (
+          d.review_status === "approved" ||
+          d.review_status === "needs_revision" ||
+          d.review_status === "retired"
+        ) {
           await client.query(
             `UPDATE question_reviews
              SET is_dispute_resolved = true
@@ -189,14 +206,17 @@ export async function POST(req: NextRequest) {
           `UPDATE questions
            SET review_status = $1,
                revision_comment = CASE
-                 WHEN $1 = 'needs_revision' AND $4 <> '' THEN $4
-                 WHEN $1 = 'approved' THEN ''
+                 WHEN $1 IN ('needs_revision', 'retired') AND $4 <> '' THEN $4
+                 WHEN $1 IN ('approved', 'pending') THEN ''
                  ELSE revision_comment
                END,
                author_id = COALESCE($5, author_id),
-               has_unresolved_dispute = CASE WHEN $1 = 'approved' THEN false ELSE has_unresolved_dispute END,
+               has_unresolved_dispute = CASE
+                 WHEN $1 IN ('approved', 'needs_revision', 'retired') THEN false
+                 ELSE has_unresolved_dispute
+               END,
                quality_summary = CASE
-                 WHEN $1 = 'approved' THEN (
+                 WHEN $1 IN ('approved', 'needs_revision') THEN (
                    CASE
                      WHEN good_count >= $6
                           AND (good_count + neutral_count + bad_count) > 0

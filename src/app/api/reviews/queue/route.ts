@@ -8,6 +8,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
 
   const { searchParams } = new URL(req.url);
+  const groupId = parseSafeInt(searchParams.get("group_id"), 0, 0, 100000000);
   const subjectId = parseSafeInt(searchParams.get("subject_id"), 0, 0, 100000000);
   const topicId = parseSafeInt(searchParams.get("topic_id"), 0, 0, 100000000);
   const reviewStatus = searchParams.get("review_status") || "all_active";
@@ -15,8 +16,11 @@ export async function GET(req: NextRequest) {
   const limit = parseSafeInt(searchParams.get("limit"), 20, 1, 50);
 
   const params: unknown[] = [auth.user.id];
-  // 超级管理员可对全库题目质量投票；其余角色禁止自评，队列排除本人提交的题目
-  const where: string[] = [`q.review_status IN ('pending', 'approved')`];
+  // 超级管理员可对全库题目质量投票；其余角色禁止自评，队列排除本人提交的题目；已进入分歧待复核的题交由终审处理
+  const where: string[] = [
+    `q.review_status IN ('pending', 'approved')`,
+    `q.has_unresolved_dispute = false`,
+  ];
   if (!auth.user.is_super_admin) {
     where.push(`q.author_id <> $1`);
   }
@@ -24,6 +28,10 @@ export async function GET(req: NextRequest) {
   if (reviewStatus === "pending" || reviewStatus === "approved") {
     params.push(reviewStatus);
     where.push(`q.review_status = $${params.length}`);
+  }
+  if (groupId > 0) {
+    params.push(groupId);
+    where.push(`s.display_group_id = $${params.length}`);
   }
   if (subjectId > 0) {
     params.push(subjectId);
@@ -37,9 +45,19 @@ export async function GET(req: NextRequest) {
     where.push(`my_rev.id IS NULL`);
   }
 
+  const countParams = [...params];
   params.push(limit);
 
-  const qRes = await query<{
+  const [countRes, qRes] = await Promise.all([
+    query<{ total: string }>(
+      `SELECT count(*)::text AS total
+       FROM questions q
+       JOIN subjects s ON s.id = q.subject_id
+       LEFT JOIN question_reviews my_rev ON my_rev.question_id = q.id AND my_rev.reviewer_id = $1
+       WHERE ${where.join(" AND ")}`,
+      countParams
+    ),
+    query<{
     id: string;
     short_code: string;
     subject_id: string;
@@ -81,7 +99,8 @@ export async function GET(req: NextRequest) {
               q.id DESC
      LIMIT $${params.length}`,
     params
-  );
+  ),
+  ]);
 
   const qIds = qRes.rows.map((r) => Number(r.id));
   const optsByQ = new Map<
@@ -115,6 +134,7 @@ export async function GET(req: NextRequest) {
   }
 
   return NextResponse.json({
+    total_remaining: Number(countRes.rows[0]?.total || 0),
     items: qRes.rows.map((r) => ({
       ...r,
       id: Number(r.id),

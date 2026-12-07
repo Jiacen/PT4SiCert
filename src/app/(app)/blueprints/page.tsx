@@ -139,6 +139,8 @@ export default function BlueprintsPage() {
   const [genTitle, setGenTitle] = useState("");
   const [genAvoidIds, setGenAvoidIds] = useState<number[]>([]);
   const [genIndef, setGenIndef] = useState(false);
+  const [genAvoidSimilar, setGenAvoidSimilar] = useState(true);
+  const [genError, setGenError] = useState("");
   const [generating, setGenerating] = useState(false);
 
   async function loadAll() {
@@ -510,12 +512,15 @@ export default function BlueprintsPage() {
     setGenTitle(`${bp.name} — ${new Date().toISOString().slice(0, 10)}`);
     setGenAvoidIds([]);
     setGenIndef(bp.export_as_indefinite);
+    setGenAvoidSimilar(true);
+    setGenError("");
   }
 
   async function handleGeneratePaper(e: React.FormEvent) {
     e.preventDefault();
     if (!genBp) return;
     setGenerating(true);
+    setGenError("");
     setFeedback(null);
     try {
       const res = await fetch("/api/papers", {
@@ -526,6 +531,7 @@ export default function BlueprintsPage() {
           title: genTitle,
           avoid_paper_ids: genAvoidIds,
           export_as_indefinite: genIndef,
+          avoid_similar_in_paper: genAvoidSimilar,
         }),
       });
       const data = await res.json();
@@ -533,7 +539,9 @@ export default function BlueprintsPage() {
       setGenBp(null);
       router.push(`/papers/${data.id}`);
     } catch (err) {
-      setFeedback({ type: "err", text: err instanceof Error ? err.message : "组卷失败" });
+      const msg = err instanceof Error ? err.message : "组卷失败";
+      setGenError(msg);
+      setFeedback({ type: "err", text: msg });
     } finally {
       setGenerating(false);
     }
@@ -1530,6 +1538,28 @@ export default function BlueprintsPage() {
                 </div>
               )}
 
+              <div className="rounded-md border border-teal-200 bg-teal-50/50 p-3 space-y-1">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={genAvoidSimilar}
+                    onChange={(e) => {
+                      setGenAvoidSimilar(e.target.checked);
+                      setGenError("");
+                    }}
+                    className="mt-0.5 rounded border-slate-300 text-[#007a7c]"
+                  />
+                  <span>
+                    <span className="font-medium text-slate-900">
+                      同卷自动避开相似/变式题（推荐，默认开启）
+                    </span>
+                    <span className="block text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      自动避开题干或选项高度相似的变式题，避免同一张卷出现撞题；若个别考点库存紧张导致抽题不足，可取消勾选后再组卷。
+                    </span>
+                  </span>
+                </label>
+              </div>
+
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1538,6 +1568,12 @@ export default function BlueprintsPage() {
                 />
                 选择题不定项混排导出（导出考试星时所有选择题均按多选题格式输出）
               </label>
+
+              {genError && (
+                <div className="rounded border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 leading-relaxed">
+                  {genError}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button

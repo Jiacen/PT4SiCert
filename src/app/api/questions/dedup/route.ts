@@ -4,6 +4,7 @@ import { query } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
 import { hasAnyPermission } from "@/lib/permissions";
 import { normalizeStem } from "@/lib/normalize";
+import { findBlockedMatches } from "@/lib/blocked-check";
 import { runSemanticDedupJudge } from "@/lib/ai";
 
 const dedupSchema = z.object({
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
         ai_model: null,
         fallback_reason: null,
         candidates: [],
+        blocked_hits: [],
       });
     }
 
@@ -119,6 +121,11 @@ export async function POST(req: NextRequest) {
       options_summary: r.options_summary,
     }));
 
+    const blockedHits = await findBlockedMatches(norm, {
+      minSimilarity: 0.65,
+      excludeQuestionId: d.exclude_question_id,
+    });
+
     if (rows.length === 0 || !d.use_ai) {
       return NextResponse.json({
         ai_used: false,
@@ -129,6 +136,7 @@ export async function POST(req: NextRequest) {
           ai_verdict: null as "duplicate" | "variant" | "distinct" | null,
           ai_reason: "",
         })),
+        blocked_hits: blockedHits,
       });
     }
 
@@ -168,6 +176,7 @@ export async function POST(req: NextRequest) {
       ai_model: aiOut.ai_model,
       fallback_reason: aiOut.fallback_reason,
       candidates: enriched,
+      blocked_hits: blockedHits,
     });
   } catch (err) {
     console.error("Dedup error:", err);

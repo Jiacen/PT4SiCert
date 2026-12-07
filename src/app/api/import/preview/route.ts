@@ -3,6 +3,7 @@ import JSZip from "jszip";
 import { query } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
 import { cleanText, normalizeAnswer, normalizeStem } from "@/lib/normalize";
+import { findBlockedMatches } from "@/lib/blocked-check";
 import { detectImageMime, saveMediaBuffer } from "@/lib/media";
 import { runSemanticDedupJudge } from "@/lib/ai";
 
@@ -324,10 +325,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Batch lexical dedup (pg_trgm) + optional AI judge on top candidates
+    // Batch lexical dedup (pg_trgm) + blocked/retired check + optional AI judge on top candidates
     let aiJudgedCount = 0;
     for (const item of items) {
       const norm = normalizeStem(item.stem);
+      if (!norm) continue;
+      const blockedMatches = await findBlockedMatches(norm);
+      const hardBlock = blockedMatches.find((m) => m.should_hard_block);
+      if (hardBlock) {
+        item.errors.push(hardBlock.message);
+      }
       if (norm.length < 4) continue;
       const dRes = await query<{
         id: string;

@@ -5,6 +5,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   Lock,
   Unlock,
   History,
@@ -23,6 +24,11 @@ import {
 } from "lucide-react";
 import QuestionEditor, { InitialQuestionData, OptionState } from "@/components/QuestionEditor";
 import { hasPermission } from "@/lib/permissions";
+import {
+  parseRetireReason,
+  RETIRE_REASON_OPTIONS,
+  type RetireReasonType,
+} from "@/lib/retire-reasons";
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
   approved: { label: "已审核", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
@@ -76,6 +82,31 @@ const VOTE_META: Record<
     activeCls: "bg-rose-600 text-white border-rose-600",
   },
 };
+
+interface AdjudicateQueueContext {
+  tab: "disputes" | "pending" | "retired";
+  group_id: number;
+  group_name: string;
+  remaining_count: number;
+  current_in_queue: boolean;
+  position: number | null;
+  next_id: number | null;
+}
+
+const ADJ_TAB_LABEL: Record<string, string> = {
+  disputes: "分歧待复核",
+  pending: "待审核队列",
+  retired: "已停用",
+};
+
+function parseAdjudicateParams(fromHref: string): { tab: string; groupId: number } | null {
+  const [pathOnly, qs] = fromHref.split("?");
+  if (pathOnly !== "/review/adjudicate") return null;
+  const sp = new URLSearchParams(qs || "");
+  const tab = sp.get("tab") || "auto";
+  const g = Number(sp.get("group_id") || "0");
+  return { tab, groupId: Number.isInteger(g) && g > 0 ? g : 0 };
+}
 
 function resolveBackTarget(rawFrom: string | null): { href: string; label: string; isAdjudicate: boolean } {
   if (!rawFrom || !rawFrom.startsWith("/") || rawFrom.startsWith("//") || rawFrom.includes("\\")) {
@@ -137,6 +168,7 @@ interface QuestionDetail extends InitialQuestionData {
   legacy_keywords: string;
   review_status: string;
   is_locked: boolean;
+  has_unresolved_dispute?: boolean;
   revision_comment: string;
   good_count: number;
   neutral_count: number;
@@ -184,6 +216,11 @@ function QuestionDetailInner() {
   const [revisionComment, setRevisionComment] = useState("");
   const [revisionAssignee, setRevisionAssignee] = useState<number>(0);
 
+  // Retire reason panel
+  const [retireOpen, setRetireOpen] = useState(false);
+  const [retireReasonType, setRetireReasonType] = useState<Exclude<RetireReasonType, "other">>("duplicate");
+  const [retireReasonNote, setRetireReasonNote] = useState("");
+
   // Quick reassign author
   const [selectedAuthorId, setSelectedAuthorId] = useState<number>(0);
 
@@ -193,33 +230,72 @@ function QuestionDetailInner() {
   const [voteBusy, setVoteBusy] = useState(false);
   const [voteMsg, setVoteMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  const loadDetail = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const res = await fetch(`/api/questions/${qId}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "加载题目失败");
-      const q = data.question;
-      setDetail({
-        ...q,
-        options: (q.options || []) as OptionState[],
-        course_ids: (q.courses || []).map((c: { id: number }) => c.id),
-      });
-      setSelectedAuthorId(Number(q.author_id));
-      setRevisionAssignee(Number(q.author_id));
-      setMyVote(q.my_review?.vote || "");
-      setMyVoteComment(q.my_review?.comment || "");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载失败");
-    } finally {
-      setLoading(false);
+  // Continuous adjudicate queue context
+  const [queueCtx, setQueueCtx] = useState<AdjudicateQueueContext | null>(null);
+
+  const loadQueueContext = useCallback(async () => {
+    const adj = parseAdjudicateParams(backTarget.href);
+    if (!adj || !Number.isInteger(qId) || qId <= 0) {
+      setQueueCtx(null);
+      return;
     }
-  }, [qId]);
+    try {
+      const sp = new URLSearchParams();
+      sp.set("mode", "context");
+      sp.set("tab", adj.tab);
+      if (adj.groupId > 0) sp.set("group_id", String(adj.groupId));
+      sp.set("current_id", String(qId));
+      const res = await fetch(`/api/reviews/adjudicate?${sp.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as AdjudicateQueueContext;
+      setQueueCtx(data);
+    } catch {
+      // ignore non-critical context fetch errors
+    }
+  }, [backTarget.href, qId]);
+
+  const loadDetail = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError("");
+      try {
+        const res = await fetch(`/api/questions/${qId}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "加载题目失败");
+        const q = data.question;
+        setDetail({
+          ...q,
+          options: (q.options || []) as OptionState[],
+          course_ids: (q.courses || []).map((c: { id: number }) => c.id),
+        });
+        setSelectedAuthorId(Number(q.author_id));
+        setRevisionAssignee(Number(q.author_id));
+        setMyVote(q.my_review?.vote || "");
+        setMyVoteComment(q.my_review?.comment || "");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "加载失败");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [qId]
+  );
 
   useEffect(() => {
-    if (Number.isInteger(qId) && qId > 0) loadDetail();
-  }, [qId, loadDetail]);
+    if (Number.isInteger(qId) && qId > 0) {
+      setActionMsg(null);
+      setVoteMsg(null);
+      setRevisionOpen(false);
+      setRetireOpen(false);
+      loadDetail();
+      loadQueueContext();
+    }
+  }, [qId, loadDetail, loadQueueContext]);
+
+  const goToNextInQueue = useCallback(() => {
+    if (!queueCtx?.next_id) return;
+    router.push(`/questions/${queueCtx.next_id}?from=${encodeURIComponent(backTarget.href)}`);
+  }, [queueCtx, router, backTarget.href]);
 
   useEffect(() => {
     Promise.all([
@@ -244,7 +320,7 @@ function QuestionDetailInner() {
 
   function flash(type: "ok" | "err", text: string) {
     setActionMsg({ type, text });
-    if (type === "ok") {
+    if (type === "ok" && !backTarget.isAdjudicate) {
       setTimeout(() => setActionMsg((prev) => (prev?.text === text ? null : prev)), 3500);
     }
   }
@@ -268,7 +344,7 @@ function QuestionDetailInner() {
         return;
       }
       flash("ok", detail.is_locked ? "已解锁本题" : "已锁定本题（防误改）");
-      await loadDetail();
+      await loadDetail(true);
     } finally {
       setBusyAction(false);
     }
@@ -276,7 +352,13 @@ function QuestionDetailInner() {
 
   async function handleChangeStatus(
     nextStatus: "pending" | "approved" | "needs_revision" | "retired",
-    opts?: { comment?: string; assigneeId?: number; returnAfter?: boolean }
+    opts?: {
+      comment?: string;
+      assigneeId?: number;
+      returnAfter?: boolean;
+      retireReasonType?: Exclude<RetireReasonType, "other">;
+      retireReasonNote?: string;
+    }
   ) {
     if (!detail) return;
     if (nextStatus === "needs_revision" && !opts?.comment?.trim()) {
@@ -296,6 +378,9 @@ function QuestionDetailInner() {
         if (opts?.assigneeId && opts.assigneeId !== detail.author_id) {
           payload.assign_author_id = opts.assigneeId;
         }
+      } else if (nextStatus === "retired") {
+        payload.retire_reason_type = opts?.retireReasonType || "duplicate";
+        payload.retire_reason_note = opts?.retireReasonNote?.trim() || "";
       }
 
       const res = await fetch("/api/questions/batch", {
@@ -310,6 +395,8 @@ function QuestionDetailInner() {
       }
       setRevisionOpen(false);
       setRevisionComment("");
+      setRetireOpen(false);
+      setRetireReasonNote("");
       window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
       if (opts?.returnAfter) {
         router.push(backTarget.href);
@@ -317,7 +404,7 @@ function QuestionDetailInner() {
       }
       const stLabel = STATUS_META[nextStatus]?.label || nextStatus;
       flash("ok", `已将本题状态更新为「${stLabel}」`);
-      await loadDetail();
+      await Promise.all([loadDetail(true), loadQueueContext()]);
     } finally {
       setBusyAction(false);
     }
@@ -351,12 +438,16 @@ function QuestionDetailInner() {
         return;
       }
       const lbl = VOTE_META[myVote].label;
+      const disputeTip =
+        myVote === "bad"
+          ? "，本题已自动推入「分歧待复核」交由对应专业审核老师复核"
+          : `，当前聚合质量：${QUALITY_META[data.quality_summary]?.label || data.quality_summary}（好${data.good_count} / 中${data.neutral_count} / 差${data.bad_count}）`;
       setVoteMsg({
         type: "ok",
-        text: `已提交你的质量评分「${lbl}」，当前聚合质量：${QUALITY_META[data.quality_summary]?.label || data.quality_summary}（好${data.good_count} / 中${data.neutral_count} / 差${data.bad_count}）`,
+        text: `已提交你的质量评分「${lbl}」${disputeTip}`,
       });
       window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
-      await loadDetail();
+      await Promise.all([loadDetail(true), loadQueueContext()]);
     } catch (e) {
       setVoteMsg({ type: "err", text: e instanceof Error ? e.message : "提交失败" });
     } finally {
@@ -385,7 +476,7 @@ function QuestionDetailInner() {
       }
       const target = users.find((u) => u.id === selectedAuthorId);
       flash("ok", `已将本题责任老师指派为：${target?.display_name || selectedAuthorId}`);
-      await loadDetail();
+      await loadDetail(true);
     } finally {
       setBusyAction(false);
     }
@@ -445,7 +536,7 @@ function QuestionDetailInner() {
         setActionMsg({ type: "err", text: "该题已锁定，请先解锁后再采纳难度建议" });
       } else {
         setActionMsg({ type: "ok", text: `已采纳建议，将难度调整为「${DIFF_LABEL[targetDiff]}」` });
-        await loadDetail();
+        await loadDetail(true);
       }
     } catch (e) {
       setActionMsg({ type: "err", text: e instanceof Error ? e.message : "操作失败" });
@@ -457,12 +548,36 @@ function QuestionDetailInner() {
   return (
     <div className="space-y-4">
       <div className="space-y-2">
-        <Link
-          href={backTarget.href}
-          className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-[#007a7c]"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" /> {backTarget.label}
-        </Link>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <Link
+            href={backTarget.href}
+            className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-[#007a7c]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> {backTarget.label}
+          </Link>
+
+          {backTarget.isAdjudicate && queueCtx && (
+            <div className="flex items-center gap-2.5 text-xs flex-wrap">
+              <span className="px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-900">
+                当前队列：<b>{ADJ_TAB_LABEL[queueCtx.tab] || queueCtx.tab}</b> ·{" "}
+                <b>{queueCtx.group_name}</b>（剩余 <b>{queueCtx.remaining_count}</b> 题）
+              </span>
+              {queueCtx.next_id ? (
+                <button
+                  type="button"
+                  onClick={goToNextInQueue}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#007a7c] bg-white hover:bg-teal-50 text-[#007a7c] font-medium cursor-pointer"
+                >
+                  下一题 <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <span className="text-emerald-700 font-medium">
+                  {queueCtx.remaining_count === 0 ? "本组已全部处理完毕" : "已是本组最后 1 题"}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <h1 className="text-xl font-semibold font-mono text-slate-900">{detail.short_code}</h1>
@@ -489,6 +604,13 @@ function QuestionDetailInner() {
           <div className="rounded border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>退回修改意见：{detail.revision_comment}</span>
+          </div>
+        )}
+
+        {detail.review_status === "retired" && detail.revision_comment && (
+          <div className="rounded border border-slate-300 bg-slate-100 px-3 py-2 text-xs text-slate-700 flex items-center gap-2">
+            <Ban className="w-4 h-4 shrink-0 text-slate-500" />
+            <span>停用原因：{parseRetireReason(detail.revision_comment).display || detail.revision_comment}</span>
           </div>
         )}
 
@@ -579,35 +701,25 @@ function QuestionDetailInner() {
               <span className="text-xs font-medium text-slate-600 mr-1">审核状态操作：</span>
 
               {perms.canAdjudicate && detail.review_status !== "approved" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => handleChangeStatus("approved")}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> 设为已审核
-                  </button>
-                  {backTarget.isAdjudicate && (
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() => handleChangeStatus("approved", { returnAfter: true })}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border border-emerald-600 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> 通过并返回终审队列
-                    </button>
-                  )}
-                </>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => handleChangeStatus("approved")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {detail.review_status === "retired" ? "恢复为已审核" : "通过审核"}
+                </button>
               )}
 
-              {perms.canAdjudicate && (
+              {perms.canAdjudicate && detail.review_status !== "retired" && (
                 <button
                   type="button"
                   disabled={busyAction}
                   onClick={() => {
                     setRevisionComment(detail.revision_comment || "");
                     setRevisionAssignee(detail.author_id);
+                    setRetireOpen(false);
                     setRevisionOpen((v) => !v);
                   }}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border disabled:opacity-50 cursor-pointer ${
@@ -621,27 +733,32 @@ function QuestionDetailInner() {
                 </button>
               )}
 
-              {perms.canAdjudicate && detail.review_status !== "pending" && (
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() => handleChangeStatus("pending")}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
-                >
-                  <Clock className="w-3.5 h-3.5" /> 设为待审核
-                </button>
-              )}
+              {perms.canAdjudicate &&
+                (detail.review_status === "approved" || detail.review_status === "retired") && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => handleChangeStatus("pending")}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    {detail.review_status === "retired" ? "恢复为待审核" : "设为待审核"}
+                  </button>
+                )}
 
               {perms.canLockRetire && detail.review_status !== "retired" && (
                 <button
                   type="button"
                   disabled={busyAction}
                   onClick={() => {
-                    if (confirm(`确定停用题目 ${detail.short_code} 吗？停用后不会再被抽题。`)) {
-                      handleChangeStatus("retired");
-                    }
+                    setRevisionOpen(false);
+                    setRetireOpen((v) => !v);
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium border disabled:opacity-50 cursor-pointer ${
+                    retireOpen
+                      ? "border-slate-700 bg-slate-700 text-white"
+                      : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
                 >
                   <Ban className="w-3.5 h-3.5" /> 停用本题
                 </button>
@@ -660,7 +777,8 @@ function QuestionDetailInner() {
                   >
                     {users.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.display_name} (@{u.username})
+                        {u.display_name}
+                        {u.username ? ` (@${u.username})` : ""}
                       </option>
                     ))}
                   </select>
@@ -702,11 +820,76 @@ function QuestionDetailInner() {
             </div>
           </div>
 
+          {/* 停用原因展开区（4 项快捷原因） */}
+          {retireOpen && (
+            <div className="rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-xs font-medium text-slate-800">
+                  请选择停用原因（停用后不再抽题，后续导入也将按此原因自动防重导拦截）：
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {RETIRE_REASON_OPTIONS.map((opt) => {
+                  const active = retireReasonType === opt.type;
+                  return (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      onClick={() => setRetireReasonType(opt.type)}
+                      title={opt.hint}
+                      className={`px-2.5 py-1 rounded-full border text-xs cursor-pointer transition-colors ${
+                        active
+                          ? "bg-slate-800 text-white border-slate-800 font-medium"
+                          : "bg-white text-slate-700 border-slate-300 hover:border-slate-500"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="text"
+                  value={retireReasonNote}
+                  onChange={(e) => setRetireReasonNote(e.target.value)}
+                  placeholder="可选补充说明，如：与 Q-G120-0071 重复 / 非西门子产品内容..."
+                  className="flex-1 min-w-[220px] rounded border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setRetireOpen(false)}
+                  className="px-3 py-1.5 rounded border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() =>
+                    handleChangeStatus("retired", {
+                      retireReasonType,
+                      retireReasonNote,
+                    })
+                  }
+                  className="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  {busyAction ? "处理中..." : "确认停用本题"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 退回待修改展开区 */}
           {revisionOpen && (
             <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 space-y-2.5">
               <div className="text-xs font-medium text-rose-900">
                 退回为「待修改」后，负责老师打开左侧「待我修改」工作台即可看到本题及以下修改意见：
+                {currentUser && revisionAssignee === currentUser.id && (
+                  <span className="ml-1.5 text-amber-800 font-normal">
+                    （当前提交人为本人，如需交给他人请在右侧改派）
+                  </span>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 <input
@@ -724,7 +907,8 @@ function QuestionDetailInner() {
                   >
                     {users.map((u) => (
                       <option key={u.id} value={u.id}>
-                        指派给：{u.display_name} (@{u.username})
+                        指派给：{u.display_name}
+                        {u.username ? ` (@${u.username})` : ""}
                       </option>
                     ))}
                   </select>
@@ -751,35 +935,29 @@ function QuestionDetailInner() {
                 >
                   {busyAction ? "提交中..." : "确认设为「待修改」"}
                 </button>
-                {backTarget.isAdjudicate && (
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() =>
-                      handleChangeStatus("needs_revision", {
-                        comment: revisionComment,
-                        assigneeId: revisionAssignee,
-                        returnAfter: true,
-                      })
-                    }
-                    className="px-3.5 py-1 rounded border border-rose-600 bg-white hover:bg-rose-50 text-rose-700 text-xs font-medium disabled:opacity-50 cursor-pointer"
-                  >
-                    退回并返回终审队列
-                  </button>
-                )}
               </div>
             </div>
           )}
 
           {actionMsg && (
             <div
-              className={`rounded border px-3 py-1.5 text-xs ${
+              className={`rounded border px-3 py-1.5 text-xs flex items-center justify-between gap-3 flex-wrap ${
                 actionMsg.type === "ok"
                   ? "border-emerald-300 bg-emerald-50 text-emerald-800"
                   : "border-red-300 bg-red-50 text-red-700"
               }`}
             >
-              {actionMsg.text}
+              <span>{actionMsg.text}</span>
+              {actionMsg.type === "ok" && backTarget.isAdjudicate && queueCtx?.next_id && (
+                <button
+                  type="button"
+                  onClick={goToNextInQueue}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer shrink-0"
+                >
+                  进入下一题（剩余 {queueCtx.remaining_count} 题）
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -838,14 +1016,39 @@ function QuestionDetailInner() {
               }
               className="flex-1 min-w-[220px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
             />
-            <button
-              type="button"
-              disabled={voteBusy || !myVote}
-              onClick={handleSubmitQualityVote}
-              className="px-3 py-1 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
-            >
-              {voteBusy ? "提交中..." : detail.my_review ? "更新我的投票" : "提交质量评分"}
-            </button>
+            {(() => {
+              const voteUnchanged = Boolean(
+                detail.my_review &&
+                  myVote === detail.my_review.vote &&
+                  myVoteComment.trim() === (detail.my_review.comment || "").trim()
+              );
+              return (
+                <button
+                  type="button"
+                  disabled={voteBusy || !myVote || voteUnchanged}
+                  onClick={handleSubmitQualityVote}
+                  className={`px-3 py-1 rounded text-xs font-medium shrink-0 ${
+                    voteUnchanged
+                      ? "bg-slate-200 text-slate-500 cursor-default"
+                      : myVote === "bad"
+                      ? "bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-45 cursor-pointer"
+                      : "bg-[#007a7c] hover:bg-[#005c5e] text-white disabled:opacity-45 cursor-pointer"
+                  }`}
+                >
+                  {voteBusy
+                    ? "提交中..."
+                    : voteUnchanged
+                    ? myVote === "bad"
+                      ? "✓ 已推入分歧待复核"
+                      : "✓ 已提交"
+                    : myVote === "bad"
+                    ? "标为不好 · 推入分歧待复核"
+                    : detail.my_review
+                    ? "更新我的投票"
+                    : "提交质量评分"}
+                </button>
+              );
+            })()}
           </div>
         ) : (
           <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded px-3 py-2">
@@ -861,13 +1064,23 @@ function QuestionDetailInner() {
 
         {voteMsg && (
           <div
-            className={`rounded border px-3 py-1.5 text-xs ${
+            className={`rounded border px-3 py-1.5 text-xs flex items-center justify-between gap-3 flex-wrap ${
               voteMsg.type === "ok"
                 ? "border-emerald-300 bg-emerald-50 text-emerald-800"
                 : "border-red-300 bg-red-50 text-red-700"
             }`}
           >
-            {voteMsg.text}
+            <span>{voteMsg.text}</span>
+            {voteMsg.type === "ok" && backTarget.isAdjudicate && queueCtx?.next_id && (
+              <button
+                type="button"
+                onClick={goToNextInQueue}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer shrink-0"
+              >
+                进入下一题（剩余 {queueCtx.remaining_count} 题）
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         )}
 
@@ -906,13 +1119,32 @@ function QuestionDetailInner() {
       </div>
 
       <QuestionEditor
-        key={`${detail.id}-${detail.is_locked}-${detail.review_status}-${canEditThisQuestion}`}
+        key={`${detail.id}-${detail.is_locked}-${canEditThisQuestion}`}
         initial={detail}
         resubmitAfterEdit={
           detail.review_status === "needs_revision" || detail.review_status === "draft"
         }
         readOnly={!canEditThisQuestion}
-        onSaved={loadDetail}
+        canSaveAndApprove={
+          perms.canAdjudicate &&
+          detail.review_status !== "retired" &&
+          (detail.review_status !== "approved" || Boolean(detail.has_unresolved_dispute))
+        }
+        nextQueueAction={
+          backTarget.isAdjudicate && queueCtx?.next_id
+            ? {
+                label: `进入下一题（剩余 ${queueCtx.remaining_count} 题）`,
+                onClick: goToNextInQueue,
+              }
+            : null
+        }
+        onSaved={(meta) => {
+          if (meta?.approved) {
+            flash("ok", "题目修改已保存并审核通过");
+          }
+          loadDetail(true);
+          loadQueueContext();
+        }}
       />
 
       {/* 审计日志 */}

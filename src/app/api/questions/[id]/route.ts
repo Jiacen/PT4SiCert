@@ -3,7 +3,7 @@ import { z } from "zod";
 import { query, withTransaction } from "@/lib/db";
 import { requireApiUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
-import { cleanText, normalizeAnswer, normalizeStem } from "@/lib/normalize";
+import { cleanText, generateShortCode, normalizeAnswer, normalizeStem } from "@/lib/normalize";
 import { computeDifficultySuggestion, getAnalyticsThresholds } from "@/lib/thresholds";
 
 const updateQuestionSchema = z.object({
@@ -30,6 +30,7 @@ const updateQuestionSchema = z.object({
   external_author_name: z.string().max(120).default(""),
   mutex_group_id: z.number().int().positive().nullable().optional(),
   review_status: z.enum(["draft", "pending", "approved", "needs_revision", "retired"]).optional(),
+  revision_comment: z.string().max(1000).optional(),
 });
 
 export async function GET(
@@ -66,6 +67,7 @@ export async function GET(
     author_name: string;
     review_status: string;
     is_locked: boolean;
+    has_unresolved_dispute: boolean;
     revision_comment: string;
     good_count: number;
     neutral_count: number;
@@ -291,17 +293,21 @@ export async function PATCH(
   const existingRes = await query<{
     id: string;
     author_id: string;
+    subject_id: string;
     is_locked: boolean;
     review_status: string;
     short_code: string;
+    legacy_keywords: string;
     stem: string;
     stem_media_ids: string[];
     correct_answer: string;
     question_type: string;
     content_version: number;
+    row_version: string;
   }>(
-    `SELECT id, author_id, is_locked, review_status, short_code,
-            stem, stem_media_ids, correct_answer, question_type, content_version
+    `SELECT id, author_id, subject_id, is_locked, review_status, short_code, legacy_keywords,
+            stem, stem_media_ids, correct_answer, question_type, content_version,
+            xmin::text AS row_version
      FROM questions WHERE id = $1`,
     [qId]
   );
@@ -409,6 +415,13 @@ export async function PATCH(
       autoRevertedToPending = true;
     }
 
+    const transitioningToRevision =
+      d.review_status === "needs_revision" && existing.review_status !== "needs_revision";
+    const revisionComment = cleanText(d.revision_comment || "");
+    if (transitioningToRevision && !revisionComment) {
+      return NextResponse.json({ error: "退回修改时请填写明确的修改意见" }, { status: 400 });
+    }
+
     // 检测题目实质性内容（题干 / 题干配图 / 题型 / 选项 / 正确答案）是否变化，变化则 content_version + 1
     const oldOptsRes = await query<{ option_label: string; option_text: string; media_id: string | null }>(
       `SELECT option_label, option_text, media_id FROM question_options WHERE question_id = $1 ORDER BY option_label ASC`,
@@ -433,16 +446,44 @@ export async function PATCH(
       oldOptSig !== newOptSig;
     const nextContentVersion = Number(existing.content_version || 1) + (substantiveChanged ? 1 : 0);
 
+    const subjectChanged = Number(existing.subject_id) !== d.subject_id;
+    let finalShortCode = existing.short_code;
+
     await withTransaction(async (client) => {
-      const locked = await client.query<{ content_version: number }>(
-        `SELECT content_version FROM questions WHERE id = $1 FOR UPDATE`,
+      const locked = await client.query<{ content_version: number; row_version: string }>(
+        `SELECT content_version, xmin::text AS row_version FROM questions WHERE id = $1 FOR UPDATE`,
         [qId]
       );
       if (
         locked.rows.length === 0 ||
+        locked.rows[0].row_version !== existing.row_version ||
         Number(locked.rows[0].content_version || 1) !== Number(existing.content_version || 1)
       ) {
         throw Object.assign(new Error("题目刚被他人更新，请刷新页面后重新编辑"), { status: 409 });
+      }
+
+      let nextLegacyKeywords = existing.legacy_keywords || "";
+      if (subjectChanged) {
+        finalShortCode = await generateShortCode(client, d.subject_id);
+        const oldTag = `原编号:${existing.short_code}`;
+        const curKw = nextLegacyKeywords.trim();
+        if (!curKw.includes(existing.short_code)) {
+          nextLegacyKeywords = curKw ? `${curKw} | ${oldTag}` : oldTag;
+        }
+      }
+
+      const resolveDisputeOnApprove =
+        canAdjudicate && d.review_status === "approved" && nextStatus === "approved";
+      const shouldResolveDispute = resolveDisputeOnApprove || transitioningToRevision;
+      const thresholds = shouldResolveDispute ? await getAnalyticsThresholds(client) : null;
+
+      if (shouldResolveDispute) {
+        await client.query(
+          `UPDATE question_reviews
+           SET is_dispute_resolved = true
+           WHERE question_id = $1 AND vote = 'bad'`,
+          [qId]
+        );
       }
 
       await client.query(
@@ -462,6 +503,26 @@ export async function PATCH(
              mutex_group_id = $13,
              review_status = $14,
              content_version = $15,
+             short_code = $21,
+             legacy_keywords = $22,
+             revision_comment = CASE
+               WHEN $23::boolean THEN $24
+               WHEN $18::boolean THEN ''
+               ELSE revision_comment
+             END,
+             has_unresolved_dispute = CASE WHEN $18::boolean THEN false ELSE has_unresolved_dispute END,
+             quality_summary = CASE
+               WHEN $18::boolean THEN (
+                 CASE
+                   WHEN good_count >= $19
+                        AND (good_count + neutral_count + bad_count) > 0
+                        AND (good_count * 100.0 / (good_count + neutral_count + bad_count)) >= $20
+                   THEN 'good'
+                   ELSE 'neutral'
+                 END
+               )
+               ELSE quality_summary
+             END,
              updated_at = now(),
              updated_by = $16
          WHERE id = $17`,
@@ -483,6 +544,13 @@ export async function PATCH(
           nextContentVersion,
           auth.user.id,
           qId,
+          shouldResolveDispute,
+          thresholds?.quality_good_min_votes ?? 2,
+          thresholds?.quality_good_min_ratio_pct ?? 60,
+          finalShortCode,
+          nextLegacyKeywords,
+          transitioningToRevision,
+          revisionComment,
         ]
       );
 
@@ -510,8 +578,10 @@ export async function PATCH(
         );
       }
 
-      const editSummary = `编辑题目 ${existing.short_code}${
-        substantiveChanged ? `（内容版本 v${nextContentVersion}）` : ""
+      const editSummary = `编辑题目 ${finalShortCode}${
+        subjectChanged ? `（产品变更，短编号由 ${existing.short_code} 更新为 ${finalShortCode}）` : ""
+      }${substantiveChanged ? `（内容版本 v${nextContentVersion}）` : ""}${
+        resolveDisputeOnApprove ? "；保存并审核通过" : ""
       }${autoRevertedToPending ? "；作者修改已审核题，自动退回待审核" : ""}`;
       await client.query(
         `INSERT INTO question_audit_logs (question_id, actor_id, action, summary)
@@ -522,6 +592,8 @@ export async function PATCH(
 
     return NextResponse.json({
       ok: true,
+      short_code: finalShortCode,
+      short_code_changed: subjectChanged,
       review_status: nextStatus,
       content_version: nextContentVersion,
       auto_reverted_to_pending: autoRevertedToPending,

@@ -29,6 +29,7 @@ export async function GET() {
        CASE WHEN $3::boolean THEN (
          SELECT count(*) FROM questions q
          WHERE q.review_status = 'pending'
+           AND q.has_unresolved_dispute = false
            AND ($6::boolean OR q.author_id <> $1)
            AND NOT EXISTS (
              SELECT 1 FROM question_reviews r
@@ -45,7 +46,7 @@ export async function GET() {
        ) ELSE 0 END::text AS disputes,
        CASE WHEN $5::boolean THEN (
          SELECT count(*) FROM questions
-         WHERE review_status = 'pending'
+         WHERE review_status = 'pending' AND has_unresolved_dispute = false
        ) ELSE 0 END::text AS pending_review,
        CASE WHEN $5::boolean THEN (
          SELECT count(*) FROM questions

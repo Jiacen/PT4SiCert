@@ -56,68 +56,98 @@ export async function GET(req: NextRequest) {
   const page = parseSafeInt(searchParams.get("page"), 1, 1, 100000);
   const pageSize = parseSafeInt(searchParams.get("page_size"), 25, 10, 100);
 
-  const where: string[] = [];
-  const params: unknown[] = [];
+  const whereWithoutStatus: string[] = [];
+  const paramsWithoutStatus: unknown[] = [];
 
   if (!hasPermission(auth.user, "question:view_all")) {
-    params.push(auth.user.id);
-    where.push(`q.author_id = $${params.length}`);
+    paramsWithoutStatus.push(auth.user.id);
+    whereWithoutStatus.push(`q.author_id = $${paramsWithoutStatus.length}`);
   }
 
   if (q) {
-    params.push(`%${q}%`);
-    const p = `$${params.length}`;
-    where.push(
+    paramsWithoutStatus.push(`%${q}%`);
+    const p = `$${paramsWithoutStatus.length}`;
+    whereWithoutStatus.push(
       `(q.short_code ILIKE ${p} OR q.stem ILIKE ${p} OR q.legacy_keywords ILIKE ${p} OR q.analysis ILIKE ${p} OR q.internal_note ILIKE ${p} OR q.external_author_name ILIKE ${p})`
     );
   }
   if (subjectId > 0) {
-    params.push(subjectId);
-    where.push(`q.subject_id = $${params.length}`);
+    paramsWithoutStatus.push(subjectId);
+    whereWithoutStatus.push(`q.subject_id = $${paramsWithoutStatus.length}`);
   }
   if (topicId > 0) {
-    params.push(topicId);
-    where.push(`q.topic_id = $${params.length}`);
+    paramsWithoutStatus.push(topicId);
+    whereWithoutStatus.push(`q.topic_id = $${paramsWithoutStatus.length}`);
   }
   if (["single", "multiple", "blank"].includes(questionType)) {
-    params.push(questionType);
-    where.push(`q.question_type = $${params.length}`);
+    paramsWithoutStatus.push(questionType);
+    whereWithoutStatus.push(`q.question_type = $${paramsWithoutStatus.length}`);
   }
   if (["easy", "medium", "hard"].includes(difficulty)) {
-    params.push(difficulty);
-    where.push(`q.difficulty = $${params.length}`);
-  }
-  if (["draft", "pending", "approved", "needs_revision", "retired"].includes(reviewStatus)) {
-    params.push(reviewStatus);
-    where.push(`q.review_status = $${params.length}`);
+    paramsWithoutStatus.push(difficulty);
+    whereWithoutStatus.push(`q.difficulty = $${paramsWithoutStatus.length}`);
   }
   if (["good", "neutral", "bad"].includes(qualitySummary)) {
-    params.push(qualitySummary);
-    where.push(`q.quality_summary = $${params.length}`);
+    paramsWithoutStatus.push(qualitySummary);
+    whereWithoutStatus.push(`q.quality_summary = $${paramsWithoutStatus.length}`);
   }
   if (authorId > 0) {
-    params.push(authorId);
-    where.push(`q.author_id = $${params.length}`);
+    paramsWithoutStatus.push(authorId);
+    whereWithoutStatus.push(`q.author_id = $${paramsWithoutStatus.length}`);
   }
   if (isLocked === "true" || isLocked === "false") {
-    params.push(isLocked === "true");
-    where.push(`q.is_locked = $${params.length}`);
+    paramsWithoutStatus.push(isLocked === "true");
+    whereWithoutStatus.push(`q.is_locked = $${paramsWithoutStatus.length}`);
   }
   if (hasMedia === "true") {
-    where.push(
+    whereWithoutStatus.push(
       `(cardinality(q.stem_media_ids) > 0 OR EXISTS (SELECT 1 FROM question_options o WHERE o.question_id = q.id AND o.media_id IS NOT NULL))`
     );
   }
   if (mutexGroupId > 0) {
-    params.push(mutexGroupId);
-    where.push(`q.mutex_group_id = $${params.length}`);
+    paramsWithoutStatus.push(mutexGroupId);
+    whereWithoutStatus.push(`q.mutex_group_id = $${paramsWithoutStatus.length}`);
   }
 
+  const where = [...whereWithoutStatus];
+  const params = [...paramsWithoutStatus];
+  if (reviewStatus === "disputed") {
+    where.push(`q.has_unresolved_dispute = true AND q.review_status <> 'retired'`);
+  } else if (reviewStatus === "retired") {
+    where.push(`q.review_status = 'retired'`);
+  } else if (["draft", "pending", "approved", "needs_revision"].includes(reviewStatus)) {
+    params.push(reviewStatus);
+    where.push(`q.review_status = $${params.length} AND q.has_unresolved_dispute = false`);
+  }
+
+  const whereWithoutStatusSql =
+    whereWithoutStatus.length > 0 ? `WHERE ${whereWithoutStatus.join(" AND ")}` : "";
   const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
   const offset = (page - 1) * pageSize;
 
-  const [countRes, listRes] = await Promise.all([
+  const [countRes, statusCountsRes, listRes] = await Promise.all([
     query<{ total: string }>(`SELECT count(*)::text AS total FROM questions q ${whereSql}`, params),
+    query<{
+      all_cnt: string;
+      approved: string;
+      pending: string;
+      disputed: string;
+      needs_revision: string;
+      draft: string;
+      retired: string;
+    }>(
+      `SELECT
+         count(*)::text AS all_cnt,
+         count(*) FILTER (WHERE q.review_status = 'approved' AND q.has_unresolved_dispute = false)::text AS approved,
+         count(*) FILTER (WHERE q.review_status = 'pending' AND q.has_unresolved_dispute = false)::text AS pending,
+         count(*) FILTER (WHERE q.has_unresolved_dispute = true AND q.review_status <> 'retired')::text AS disputed,
+         count(*) FILTER (WHERE q.review_status = 'needs_revision' AND q.has_unresolved_dispute = false)::text AS needs_revision,
+         count(*) FILTER (WHERE q.review_status = 'draft' AND q.has_unresolved_dispute = false)::text AS draft,
+         count(*) FILTER (WHERE q.review_status = 'retired')::text AS retired
+       FROM questions q
+       ${whereWithoutStatusSql}`,
+      paramsWithoutStatus
+    ),
     query<{
       id: string;
       short_code: string;
@@ -137,6 +167,7 @@ export async function GET(req: NextRequest) {
       author_name: string;
       review_status: string;
       is_locked: boolean;
+      has_unresolved_dispute: boolean;
       quality_summary: string;
       exposure_count: number;
       mutex_group_id: string | null;
@@ -150,7 +181,7 @@ export async function GET(req: NextRequest) {
               q.stem, q.stem_media_ids, q.correct_answer, q.analysis,
               q.internal_note, q.external_author_name,
               q.author_id, u.display_name AS author_name,
-              q.review_status, q.is_locked, q.quality_summary, q.exposure_count,
+              q.review_status, q.is_locked, q.has_unresolved_dispute, q.quality_summary, q.exposure_count,
               q.mutex_group_id, mg.name AS mutex_group_name,
               (SELECT count(*) FROM question_options o WHERE o.question_id = q.id)::text AS option_count,
               (SELECT count(*) FROM question_options o WHERE o.question_id = q.id AND o.media_id IS NOT NULL)::text AS option_media_count,
@@ -167,10 +198,20 @@ export async function GET(req: NextRequest) {
     ),
   ]);
 
+  const sc = statusCountsRes.rows[0];
   return NextResponse.json({
     total: Number(countRes.rows[0]?.total || 0),
     page,
     page_size: pageSize,
+    status_counts: {
+      all: Number(sc?.all_cnt || 0),
+      approved: Number(sc?.approved || 0),
+      pending: Number(sc?.pending || 0),
+      disputed: Number(sc?.disputed || 0),
+      needs_revision: Number(sc?.needs_revision || 0),
+      draft: Number(sc?.draft || 0),
+      retired: Number(sc?.retired || 0),
+    },
     items: listRes.rows.map((r) => ({
       ...r,
       id: Number(r.id),

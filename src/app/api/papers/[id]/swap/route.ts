@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
+import { findSwapSimilarConflicts } from "@/lib/paper-similarity";
 
 export async function GET(
   req: NextRequest,
@@ -36,35 +37,70 @@ export async function GET(
   }
   const cur = itemRes.rows[0];
 
-  const candRes = await query<{
-    id: string;
-    short_code: string;
-    topic_name: string;
-    difficulty: string;
-    quality_summary: string;
-    exposure_count: number;
-    stem: string;
-  }>(
-    `SELECT q.id, q.short_code, t.name AS topic_name, q.difficulty,
-            q.quality_summary, q.exposure_count, q.stem
-     FROM questions q
-     JOIN topics t ON t.id = q.topic_id
-     WHERE q.review_status = 'approved'
-       AND q.subject_id = $1
-       AND q.question_type = $2
-       AND q.id NOT IN (SELECT question_id FROM exam_paper_items WHERE paper_id = $3)
-     ORDER BY
-       (CASE WHEN q.topic_id = $4 THEN 0 ELSE 1 END),
-       (CASE WHEN q.difficulty = $5 THEN 0 ELSE 1 END),
-       (CASE WHEN q.quality_summary = 'good' THEN 0 ELSE 1 END),
-       q.exposure_count ASC,
-       q.id DESC
-     LIMIT 15`,
-    [Number(cur.subject_id), cur.question_type, paperId, Number(cur.topic_id), cur.difficulty]
+  const [candRes, otherItemsRes] = await Promise.all([
+    query<{
+      id: string;
+      short_code: string;
+      topic_name: string;
+      difficulty: string;
+      quality_summary: string;
+      exposure_count: number;
+      stem: string;
+    }>(
+      `SELECT q.id, q.short_code, t.name AS topic_name, q.difficulty,
+              q.quality_summary, q.exposure_count, q.stem
+       FROM questions q
+       JOIN topics t ON t.id = q.topic_id
+       WHERE q.review_status = 'approved'
+         AND q.subject_id = $1
+         AND q.question_type = $2
+         AND q.id NOT IN (SELECT question_id FROM exam_paper_items WHERE paper_id = $3)
+       ORDER BY
+         (CASE WHEN q.topic_id = $4 THEN 0 ELSE 1 END),
+         (CASE WHEN q.difficulty = $5 THEN 0 ELSE 1 END),
+         (CASE WHEN q.quality_summary = 'good' THEN 0 ELSE 1 END),
+         q.exposure_count ASC,
+         q.id DESC
+       LIMIT 200`,
+      [Number(cur.subject_id), cur.question_type, paperId, Number(cur.topic_id), cur.difficulty]
+    ),
+    query<{ question_id: string; seq_no: number; short_code: string }>(
+      `SELECT i.question_id, i.seq_no, q.short_code
+       FROM exam_paper_items i
+       JOIN questions q ON q.id = i.question_id
+       WHERE i.paper_id = $1 AND i.id <> $2`,
+      [paperId, itemId]
+    ),
+  ]);
+
+  const rawCands = candRes.rows.map((r) => ({ ...r, id: Number(r.id) }));
+  const conflictMap = await findSwapSimilarConflicts(
+    rawCands.map((c) => c.id),
+    otherItemsRes.rows.map((r) => ({
+      question_id: Number(r.question_id),
+      seq_no: r.seq_no,
+      short_code: r.short_code,
+    }))
   );
 
+  // 不与本卷其他题相似的候选优先排在前面，同时保留原有优先级顺序
+  const annotated = rawCands.map((c, idx) => ({
+    ...c,
+    similar_conflict: conflictMap.get(c.id) || null,
+    _rank: idx,
+  }));
+  annotated.sort((a, b) => {
+    const ca = a.similar_conflict ? 1 : 0;
+    const cb = b.similar_conflict ? 1 : 0;
+    if (ca !== cb) return ca - cb;
+    return a._rank - b._rank;
+  });
+
   return NextResponse.json({
-    candidates: candRes.rows.map((r) => ({ ...r, id: Number(r.id) })),
+    candidates: annotated.slice(0, 15).map(({ _rank: _unused, ...rest }) => {
+      void _unused;
+      return rest;
+    }),
   });
 }
 
@@ -117,19 +153,34 @@ export async function POST(
         review_status: string;
         content_version: number;
         same_type: boolean;
+        same_subject: boolean;
+        already_in_paper: boolean;
       }>(
         `SELECT q.review_status, q.content_version,
-                (q.question_type = old.question_type) AS same_type
+                (q.question_type = old.question_type) AS same_type,
+                (q.subject_id = old.subject_id) AS same_subject,
+                EXISTS (
+                  SELECT 1 FROM exam_paper_items i
+                  WHERE i.paper_id = $3 AND i.question_id = q.id
+                ) AS already_in_paper
          FROM questions q
          JOIN questions old ON old.id = $2
          WHERE q.id = $1`,
-        [new_question_id, oldQId]
+        [new_question_id, oldQId, paperId]
       );
       if (newQRes.rows.length === 0 || newQRes.rows[0].review_status !== "approved") {
         throw Object.assign(new Error("仅支持替换为「已审核」题目"), { status: 400 });
       }
+      if (!newQRes.rows[0].same_subject) {
+        throw Object.assign(new Error("单题换题必须保持产品/技术对象一致"), { status: 400 });
+      }
       if (!newQRes.rows[0].same_type) {
         throw Object.assign(new Error("单题换题必须保持题型一致，以确保试卷总分与题型配额不变"), {
+          status: 400,
+        });
+      }
+      if (newQRes.rows[0].already_in_paper) {
+        throw Object.assign(new Error("目标题目已存在于当前试卷中，请选择其他题目"), {
           status: 400,
         });
       }

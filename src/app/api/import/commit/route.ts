@@ -4,6 +4,7 @@ import { withTransaction } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { cleanText, generateShortCode, normalizeAnswer, normalizeStem } from "@/lib/normalize";
+import { findBlockedMatches } from "@/lib/blocked-check";
 
 const commitItemSchema = z.object({
   subject_id: z.number().int().positive(),
@@ -100,6 +101,14 @@ export async function POST(req: NextRequest) {
 
         const shortCode = await generateShortCode(client, it.subject_id);
         const cleanedStem = cleanText(it.stem);
+        const normStem = normalizeStem(cleanedStem);
+        const blockedMatches = await findBlockedMatches(normStem, {
+          client,
+        });
+        const hardBlock = blockedMatches.find((m) => m.should_hard_block);
+        if (hardBlock) {
+          throw Object.assign(new Error(`第 ${i + 1} 题：${hardBlock.message}`), { status: 400 });
+        }
         const qRes = await client.query<{ id: string }>(
           `INSERT INTO questions (
              short_code, subject_id, topic_id, question_type, difficulty,
@@ -115,7 +124,7 @@ export async function POST(req: NextRequest) {
             it.difficulty,
             cleanedStem,
             it.stem_media_ids,
-            normalizeStem(cleanedStem),
+            normStem,
             normAns,
             cleanText(it.analysis),
             cleanText(it.internal_note),

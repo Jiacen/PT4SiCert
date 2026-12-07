@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Archive,
@@ -79,6 +79,7 @@ interface SwapCandidate {
   quality_summary: string;
   exposure_count: number;
   stem: string;
+  similar_conflict?: { seq_no: number; short_code: string; reason: string } | null;
 }
 
 const TYPE_LBL: Record<string, string> = { single: "单选", multiple: "多选", blank: "填空" };
@@ -107,6 +108,7 @@ export default function PaperDetailPage() {
   const [swapItem, setSwapItem] = useState<PaperItem | null>(null);
   const [swapCands, setSwapCands] = useState<SwapCandidate[]>([]);
   const [swapLoading, setSwapLoading] = useState(false);
+  const swapReqSeqRef = useRef(0);
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
@@ -200,14 +202,19 @@ export default function PaperDetailPage() {
   }
 
   async function openSwap(item: PaperItem) {
+    const seq = ++swapReqSeqRef.current;
     setSwapItem(item);
+    setSwapCands([]);
     setSwapLoading(true);
     try {
       const res = await fetch(`/api/papers/${paperId}/swap?item_id=${item.item_id}`);
       const body = await res.json();
+      if (seq !== swapReqSeqRef.current) return;
       setSwapCands(body.candidates || []);
     } finally {
-      setSwapLoading(false);
+      if (seq === swapReqSeqRef.current) {
+        setSwapLoading(false);
+      }
     }
   }
 
@@ -506,7 +513,14 @@ export default function PaperDetailPage() {
               <h3 className="text-base font-semibold text-slate-900">
                 替换第 {swapItem.seq_no} 题（原题 {swapItem.short_code} · {swapItem.subject_name}）
               </h3>
-              <button onClick={() => setSwapItem(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+              <button
+                onClick={() => {
+                  ++swapReqSeqRef.current;
+                  setSwapItem(null);
+                  setSwapCands([]);
+                }}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -520,11 +534,19 @@ export default function PaperDetailPage() {
                 {swapCands.map((c) => (
                   <div key={c.id} className="py-3 flex items-start justify-between gap-3 text-xs">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono font-semibold text-[#007a7c]">{c.short_code}</span>
                         <span className="text-slate-500">{c.topic_name}</span>
                         <span className="px-1.5 py-0.5 rounded bg-slate-100">{DIFF_LBL[c.difficulty]}</span>
                         <span className="text-slate-400">曝光 {c.exposure_count} 次</span>
+                        {c.similar_conflict && (
+                          <span
+                            title={c.similar_conflict.reason}
+                            className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-medium"
+                          >
+                            ⚠ 与本卷第 {c.similar_conflict.seq_no} 题（{c.similar_conflict.short_code}）相似
+                          </span>
+                        )}
                       </div>
                       <div className="text-slate-800">{c.stem}</div>
                     </div>

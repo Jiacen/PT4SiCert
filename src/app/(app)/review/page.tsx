@@ -48,8 +48,13 @@ interface ReviewQuestion {
   options: ReviewOption[];
 }
 
+interface DictGroup {
+  id: number;
+  name: string;
+}
 interface DictSubject {
   id: number;
+  display_group_id: number;
   name: string;
   question_count: number;
 }
@@ -64,6 +69,7 @@ const DIFF_LABEL: Record<string, string> = { easy: "简单", medium: "普通", h
 const STATUS_LABEL: Record<string, string> = { pending: "待审核", approved: "已审核" };
 
 export default function CrowdReviewPage() {
+  const [displayGroups, setDisplayGroups] = useState<DictGroup[]>([]);
   const [subjects, setSubjects] = useState<DictSubject[]>([]);
   const [topics, setTopics] = useState<DictTopic[]>([]);
   const [canAdjudicate, setCanAdjudicate] = useState(false);
@@ -71,6 +77,7 @@ export default function CrowdReviewPage() {
   const [canViewQuestions, setCanViewQuestions] = useState(false);
 
   // Filters
+  const [groupId, setGroupId] = useState("");
   const [subjectId, setSubjectId] = useState("");
   const [topicId, setTopicId] = useState("");
   const [reviewStatus, setReviewStatus] = useState("all_active");
@@ -78,6 +85,7 @@ export default function CrowdReviewPage() {
 
   // Queue state
   const [queue, setQueue] = useState<ReviewQuestion[]>([]);
+  const [totalRemaining, setTotalRemaining] = useState(0);
   const [idx, setIdx] = useState(0);
   const [loading, setLoading] = useState(true);
 
@@ -91,6 +99,24 @@ export default function CrowdReviewPage() {
   const [comment, setComment] = useState("");
   const [pickedDifficulty, setPickedDifficulty] = useState<"" | "easy" | "medium" | "hard">("");
   const [alsoAdjudicate, setAlsoAdjudicate] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("sicert_review_also_adjudicate");
+      if (saved === "1") setAlsoAdjudicate(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  function toggleAlsoAdjudicate(checked: boolean) {
+    setAlsoAdjudicate(checked);
+    try {
+      window.localStorage.setItem("sicert_review_also_adjudicate", checked ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<string>("");
   const [errMsg, setErrMsg] = useState("");
@@ -101,6 +127,7 @@ export default function CrowdReviewPage() {
   useEffect(() => {
     Promise.all([fetch("/api/dictionaries").then((r) => r.json()), fetch("/api/auth/me").then((r) => r.json())]).then(
       ([d, me]) => {
+        setDisplayGroups(d.display_groups || []);
         setSubjects(d.subjects || []);
         setTopics(d.topics || []);
         const u = me.user;
@@ -112,6 +139,14 @@ export default function CrowdReviewPage() {
       }
     );
   }, []);
+
+  const filteredSubjects = useMemo(
+    () =>
+      subjects.filter(
+        (s) => s.question_count > 0 && (!groupId || s.display_group_id === Number(groupId))
+      ),
+    [subjects, groupId]
+  );
 
   const filteredTopics = useMemo(
     () => (subjectId ? topics.filter((t) => t.subject_id === Number(subjectId)) : []),
@@ -130,6 +165,7 @@ export default function CrowdReviewPage() {
     params.set("review_status", reviewStatus);
     params.set("unvoted_only", String(unvotedOnly));
     params.set("limit", "25");
+    if (groupId) params.set("group_id", groupId);
     if (subjectId) params.set("subject_id", subjectId);
     if (topicId) params.set("topic_id", topicId);
 
@@ -141,6 +177,7 @@ export default function CrowdReviewPage() {
       if (reqSeq !== queueReqSeqRef.current) return;
       if (!res.ok) throw new Error(data.error || "加载审阅队列失败");
       setQueue(data.items || []);
+      setTotalRemaining(Number(data.total_remaining ?? (data.items || []).length));
       setIdx(0);
       resetQuestionState();
     } catch (e) {
@@ -152,7 +189,7 @@ export default function CrowdReviewPage() {
         setLoading(false);
       }
     }
-  }, [subjectId, topicId, reviewStatus, unvotedOnly]);
+  }, [groupId, subjectId, topicId, reviewStatus, unvotedOnly]);
 
   useEffect(() => {
     loadQueue();
@@ -224,6 +261,7 @@ export default function CrowdReviewPage() {
           : "approve"
         : "none";
 
+    const submittedQueueSeq = queueReqSeqRef.current;
     setSubmitting(true);
     try {
       const res = await fetch("/api/reviews/vote", {
@@ -243,7 +281,13 @@ export default function CrowdReviewPage() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "提交投票失败");
+      if (!res.ok) {
+        if (submittedQueueSeq !== queueReqSeqRef.current) return;
+        throw new Error(data.error || "提交投票失败");
+      }
+
+      window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
+      if (submittedQueueSeq !== queueReqSeqRef.current) return;
 
       const lbl = vote === "good" ? "好" : vote === "bad" ? "不好（已标分歧）" : "中立";
       const diffNote = data.difficulty_changed
@@ -256,12 +300,17 @@ export default function CrowdReviewPage() {
 
       if (idx + 1 < queue.length) {
         setIdx(idx + 1);
+        if (unvotedOnly) {
+          setTotalRemaining((n) => Math.max(0, n - 1));
+        }
         resetQuestionState();
       } else {
         await loadQueue();
       }
     } catch (e) {
-      setErrMsg(e instanceof Error ? e.message : "提交失败");
+      if (submittedQueueSeq === queueReqSeqRef.current) {
+        setErrMsg(e instanceof Error ? e.message : "提交失败");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -294,6 +343,23 @@ export default function CrowdReviewPage() {
       {/* 队列筛选栏 */}
       <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center gap-2 text-xs">
         <select
+          value={groupId}
+          onChange={(e) => {
+            setGroupId(e.target.value);
+            setSubjectId("");
+            setTopicId("");
+          }}
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 max-w-48"
+        >
+          <option value="">全部专业分组 (7)</option>
+          {displayGroups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+
+        <select
           value={subjectId}
           onChange={(e) => {
             setSubjectId(e.target.value);
@@ -302,13 +368,11 @@ export default function CrowdReviewPage() {
           className="rounded border border-slate-300 bg-white px-2.5 py-1.5 max-w-52"
         >
           <option value="">全部产品</option>
-          {subjects
-            .filter((s) => s.question_count > 0)
-            .map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.question_count})
-              </option>
-            ))}
+          {filteredSubjects.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name} ({s.question_count})
+            </option>
+          ))}
         </select>
 
         <select
@@ -345,7 +409,20 @@ export default function CrowdReviewPage() {
         </label>
 
         <div className="ml-auto text-slate-500 tabular-nums">
-          队列进度：{queue.length > 0 ? `${idx + 1} / ${queue.length}` : "0 / 0"}
+          {queue.length > 0 ? (
+            totalRemaining > queue.length ? (
+              <>
+                本批第 <b className="text-slate-800">{idx + 1}</b> / {queue.length} 题 · 共剩{" "}
+                <b className="text-[#007a7c]">{totalRemaining}</b> 题
+              </>
+            ) : (
+              <>
+                队列进度：<b className="text-slate-800">{idx + 1}</b> / {queue.length}
+              </>
+            )
+          ) : (
+            "队列进度：0 / 0"
+          )}
         </div>
       </div>
 
@@ -600,7 +677,7 @@ export default function CrowdReviewPage() {
                   <input
                     type="checkbox"
                     checked={alsoAdjudicate}
-                    onChange={(e) => setAlsoAdjudicate(e.target.checked)}
+                    onChange={(e) => toggleAlsoAdjudicate(e.target.checked)}
                     className="rounded border-slate-300 text-[#007a7c]"
                   />
                   <span>

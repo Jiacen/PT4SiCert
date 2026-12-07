@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import { cleanText, normalizeAnswer, normalizeStem } from "../src/lib/normalize";
 import { detectImageMime, getPrivateMediaRoot } from "../src/lib/media";
 import { sha256Hex } from "../src/lib/crypto";
+import { isFuzzyBlockedReason, parseRetireReason } from "../src/lib/retire-reasons";
 
 const WORKSPACE_ROOT = path.resolve(process.cwd(), "..");
 const REPORT_PATH = path.join(WORKSPACE_ROOT, "清洗剔除与缺图清单.xlsx");
@@ -1911,6 +1912,17 @@ async function main() {
     const existingQRes = await client.query<{ id: string; normalized_stem: string; analysis: string; short_code: string }>(
       `SELECT id, normalized_stem, analysis, short_code FROM questions`
     );
+    const hasBlockedTableRes = await client.query<{ tbl: string | null }>(
+      `SELECT to_regclass('public.blocked_question_stems')::text AS tbl`
+    );
+    const blockedNormSet = new Set<string>();
+    const hasBlockedTable = Boolean(hasBlockedTableRes.rows[0]?.tbl);
+    if (hasBlockedTable) {
+      const bRes = await client.query<{ normalized_stem: string }>(
+        `SELECT normalized_stem FROM blocked_question_stems`
+      );
+      for (const r of bRes.rows) blockedNormSet.add(r.normalized_stem);
+    }
 
     if (adminRes.rows.length === 0) throw new Error("未找到初始超管 admin，请先运行 npm run db:seed");
     const adminId = Number(adminRes.rows[0].id);
@@ -2023,11 +2035,58 @@ async function main() {
       optMediaIds: Map<string, number>;
     }> = [];
     let skippedExisting = 0;
+    let skippedBlocked = 0;
+
+    // Also pre-check fuzzy (>=0.85) match against non-duplicate blocked_question_stems for new candidates
+    const candidateNewNorms: string[] = [];
+    for (const q of validToImport) {
+      const norm = normalizeStem(q.stem);
+      if (!existingByNorm.has(norm) && !blockedNormSet.has(norm)) {
+        candidateNewNorms.push(norm);
+      }
+    }
+    const fuzzyBlockedNorms = new Set<string>();
+    if (candidateNewNorms.length > 0) {
+      if (hasBlockedTable) {
+        const fbRes = await client.query<{ cand: string }>(
+          `SELECT DISTINCT u.cand
+           FROM unnest($1::text[]) AS u(cand)
+           JOIN blocked_question_stems b
+             ON b.reason_type IN ('out_of_scope', 'outdated', 'defective')
+            AND b.normalized_stem % u.cand
+            AND similarity(b.normalized_stem, u.cand) >= 0.80`,
+          [candidateNewNorms]
+        );
+        for (const r of fbRes.rows) fuzzyBlockedNorms.add(r.cand);
+      }
+      const retiredRows = await client.query<{ id: string; revision_comment: string }>(
+        `SELECT id, revision_comment FROM questions WHERE review_status = 'retired'`
+      );
+      const fuzzyRetiredIds = retiredRows.rows
+        .filter((r) => isFuzzyBlockedReason(parseRetireReason(r.revision_comment).reason_type))
+        .map((r) => Number(r.id));
+      if (fuzzyRetiredIds.length > 0) {
+        const frRes = await client.query<{ cand: string }>(
+          `SELECT DISTINCT u.cand
+           FROM unnest($1::text[]) AS u(cand)
+           JOIN questions q
+             ON q.id = ANY($2::bigint[])
+            AND q.normalized_stem % u.cand
+            AND similarity(q.normalized_stem, u.cand) >= 0.80`,
+          [candidateNewNorms, fuzzyRetiredIds]
+        );
+        for (const r of frRes.rows) fuzzyBlockedNorms.add(r.cand);
+      }
+    }
 
     for (const q of validToImport) {
       const norm = normalizeStem(q.stem);
       if (existingByNorm.has(norm)) {
         skippedExisting++;
+        continue;
+      }
+      if (blockedNormSet.has(norm) || fuzzyBlockedNorms.has(norm)) {
+        skippedBlocked++;
         continue;
       }
       const subj = subjectByName.get(q.subjectName!);
@@ -2175,7 +2234,7 @@ async function main() {
     `);
     const st = statsRes.rows[0];
     console.log(
-      `  本次写入: 新题目 ${insertedQuestions} 道, 选项 ${insertedOptions} 条, 幂等跳过已存在 ${skippedExisting} 道`
+      `  本次写入: 新题目 ${insertedQuestions} 道, 选项 ${insertedOptions} 条, 幂等跳过已存在 ${skippedExisting} 道, 淘汰黑名单拦截 ${skippedBlocked} 道`
     );
     console.log(
       `  当前库内总计: ${st.total} 题（已审核 ${st.approved} / 待审核 ${st.pending} / 含图 ${st.with_media} / 含解析 ${st.with_analysis}）`

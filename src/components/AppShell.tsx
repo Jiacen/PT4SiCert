@@ -169,7 +169,7 @@ export default function AppShell({ user, children }: AppShellProps) {
           visible: hasPermission(user, "review:vote"),
           badge: navCounts.unvoted_pending,
           badgeCls: "bg-slate-700 text-teal-200",
-          badgeTitle: `有 ${navCounts.unvoted_pending} 道待审核新题尚未评价`,
+          badgeTitle: `你尚未众评投票的无分歧待审核题共 ${navCounts.unvoted_pending} 道（你已投过票但尚未终审通过的题仍留在终审队列中）`,
         },
         {
           href: "/pilot",
@@ -211,7 +211,7 @@ export default function AppShell({ user, children }: AppShellProps) {
         },
         {
           href: "/dashboard",
-          label: "库存缺口看板",
+          label: "运营与实测看板",
           icon: BarChart3,
           visible: hasPermission(user, "analytics:manage"),
         },

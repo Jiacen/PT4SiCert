@@ -7,7 +7,7 @@
 ## 1. 项目定位与权威文档
 
 - **定位**：SiCert 是一套面向工业自动化产品认证考试（如 KAAS 认证及 2C 取证训练营）的全栈题库管理、一屏一题众评、智能组卷与考试星（`.docx`）交付系统。
-- **外部边界**：第三方考试组织方（Partner）**永不登录**本平台；考后争议通过短编号（如 `Q-S1200-0048`）或全文检索秒查定位并留存审计日志。
+- **外部边界**：第三方考试组织方（Partner）**永不登录**本平台；考后争议通过短编号（如 `Q-1200-0048`）或全文检索秒查定位并留存审计日志。
 - **权威设计文档（仓库内脱敏同步版）**：
   - [需求与设计对齐纪要](docs/西门子认证题库管理系统_需求与设计对齐纪要.md) — 业务口径、7 分组 / 33 产品 / 一级考点字典、字段锁定与已否决字段清单、SiCourse 课程代号字典；
   - [系统架构与数据库设计方案](docs/SiCert_系统架构与数据库设计方案.md) — 部署拓扑、4 角色权限矩阵、21 张 PostgreSQL 表列级设计、双引擎查重、5 套 KAAS 预设组卷模板与交付路线。
@@ -27,7 +27,8 @@ sicert/
 ├── db/migrations/
 │   ├── 001_init_schema.sql               # 20 张业务表 + 索引 + CHECK 约束（+ schema_migrations 共 21 表）
 │   ├── 002_blueprint_tags_archive.sql    # 组卷模板 tags text[]（GIN 索引）与 is_archived 归档列
-│   └── 003_scoring_analytics_hardening.sql # 活分值与及格线、题目 content_version、服务端盲做与试做实测计分列
+│   ├── 003_scoring_analytics_hardening.sql # 活分值与及格线、题目 content_version、服务端盲做与试做实测计分列
+│   └── 004_blocked_question_stems.sql    # 淘汰题目防重导黑名单（含 GIN pg_trgm 索引）
 ├── scripts/
 │   ├── migrate.ts                   # 幂等迁移执行器（npm run db:migrate）
 │   ├── seed.ts                      # 幂等初始化字典、5 套 KAAS 预设模板与初始超管（npm run db:seed）
@@ -37,8 +38,8 @@ sicert/
 │   │   ├── (app)/                   # 鉴权后业务页面（questions/review/blueprints/papers/pilot/import/dashboard/backup/admin/*）
 │   │   ├── api/                     # 全量 REST API（auth/questions/reviews/blueprints/papers/pilot/import/media/dashboard/backup/admin/*）
 │   │   └── login/                   # 登录页（登录后按角色自动跳转首页）
-│   ├── components/                  # AppShell（侧边栏 + 4 项实时待办角标 + 自主改密弹窗）、QuestionEditor（Ctrl+V 贴图 + 双引擎查重）
-│   └── lib/                         # db / auth / permissions / normalize / media / crypto / ai-dedup / blueprint-schema / ksx-docx
+│   ├── components/                  # AppShell（侧边栏 + 4 项实时待办角标 + 自主改密弹窗）、QuestionEditor（Ctrl+V 贴图 + 双引擎查重 + 黑名单告警）
+│   └── lib/                         # db / auth / permissions / normalize / media / crypto / ai / retire-reasons / blocked-check / paper-similarity / blueprint-schema / scoring / ksx-docx
 └── templates/
     └── ksx_simple.docx              # 考试星官方空白底板（不含任何真题）
 ```
@@ -69,7 +70,8 @@ sicert/
 ### 3.4 审核、众评与终审闭环
 6. **状态与质量**：审核状态为 `draft / pending / approved / needs_revision / retired` + 独立 `is_locked` 开关；只有 `approved` 才可被抽题。**任何人（含超管）均不可手动修改质量汇总**，质量严格由众评投票聚合（每人每题独立 1 票、可改投互不覆盖；非超管角色禁止对本人提交题自评，**超级管理员可对全库任意题目投出独立 1 票质量评分**）：存在未解决差评 → `bad` 并推入终审分歧队列；无未解决差评且满足 `/admin/settings` 配置的好评门槛（默认 `好评 ≥ 2 且好评率 ≥ 60%`）→ `good`；其余为 `neutral`。
    - **盲做服务端判分与内容版本平反**：做题式众评默认盲做并支持一键切换明答；盲做答案完全由服务端比对标准答案计算得分率；`questions.content_version` 仅在题干/选项/正确答案实质性变更时递增，争议差评/标疑与后续修订的错题在教师与题目实测分析中自动免责平反；
-   - **终审、详情页质量反馈与智能返回**：`/review/adjudicate` 支持按 7 大展示分组筛选与每页 25 题后端分页且状态同步至 URL，数量与侧边栏角标一致；单题或批量退回修改（`needs_revision`）**强制校验修改意见非空**（空意见返回 `400`）；题目详情页展示全部众评明细并支持直接提交个人 1 票质量评分（明答审阅不计入盲做得分率），且记住来源页与筛选状态智能返回（从终审进入时支持一键通过/退回并返回队列）；提交人在「待我修改」工作台修订，草稿与退回题在详情页均可保存并提交审核；
+   - **终审、分歧互斥与详情页闭环**：`/questions` 提供 7 项互斥状态视图（含红色「分歧待复核」虚拟筛选），`/review/adjudicate` 支持「分歧待复核 / 待审核队列 / 已停用」3 页签按 7 大展示分组筛选与每页 25 题分页；做题式众评与角标自动排除未解决分歧题且记忆终审一步审核复选框；单题（含 `PATCH /api/questions/[id]`）或批量退回修改均**强制校验修改意见非空**（空意见返回 `400`）；题目详情页变更产品时自动重算 `short_code` 并在 `legacy_keywords` 追加原编号，保存采用 PostgreSQL `xmin` 行版本乐观锁防并发覆盖；具终审权用户在详情页底部常驻「保存修改并审核通过」；
+   - **停用原因 4 选 1 与淘汰防重导黑名单**：停用原因（重复题 / 超出认证考察范围 / 内容过时 / 题目或答案有误）复用 `questions.revision_comment`；超管永久删除停用题自动转入 `blocked_question_stems`（支持移出黑名单）；Word 导入、在线查重与历史清洗脚本全链路按 [src/lib/blocked-check.ts](src/lib/blocked-check.ts) 与 [src/lib/retire-reasons.ts](src/lib/retire-reasons.ts) 拦截（重复题仅精确拦截，其余三类精确 + `pg_trgm ≥ 0.80` 近似拦截）；
    - **侧边栏实时待办角标**：`/api/nav-counts` 实时驱动「待我修改」「做题式众评」「考前试做」「终审与分歧」数字角标。
 
 ### 3.5 单一 Word 模板批量导入
@@ -80,8 +82,10 @@ sicert/
    - 极简配置：整卷题量与题型配额、整卷难度占比（%）、**活分值与及格线（强制满分 100 分，支持自动配平；默认单 1 分 / 多 2 分 / 及格 60 分；多选题固定规则：全对满分、少选得一半、错/多选 0 分）**、各考点及占比（%），由 [src/lib/blueprint-schema.ts](src/lib/blueprint-schema.ts) 与 [src/lib/scoring.ts](src/lib/scoring.ts) 校验与折算；
    - 支持自定义分类标签（`tags text[]`，如 `KAAS`）、默认折叠 + 每页 10 条分页、单行操作按钮（`编辑 / 归档 / 删除 / 智能组卷`）、活跃/归档页签；
    - **3 态实时轮换容量状态**：综合校验各考点题量、题型与难度库存，结合「避开近 N 期」判定——满足 `(N+1)x` 显示绿色「库存充足」，满足 `1x` 不足 `(N+1)x` 显示琥珀色「可组本套，轮换余量不足」（不阻塞组卷），不足 `1x` 显示红色「库存不足」。
-9. **试卷管理、单题换题与考前试做**：
-   - 抽题严格保证各考点题数、并在考点间弹性平衡整卷题型与难度，同时遵守只抽 `approved`、优先抽 `good`、避开近 N 期历史已用题、互斥变式组同卷最多 1 题；
+9. **试卷管理、同卷相似题自动避撞与单题换题**：
+   - 抽题严格保证各考点题数与卷面满分严格等于 `100` 分，在考点间弹性平衡整卷题型与难度，同时遵守只抽 `approved`、优先抽 `good`、避开近 N 期历史已用题；
+   - **同卷相似/变式题自动避撞（[src/lib/paper-similarity.ts](src/lib/paper-similarity.ts)）**：组卷弹窗默认勾选 `avoid_similar_in_paper = true`，程序按 3 条显式题干/选项相似度阈值（同时兼容手工 `mutex_group_id`）自动防止同卷出现相似变式题；遇到冷门考点缺题时支持组卷人取消勾选放行；
+   - **单题换题硬校验**：强制同产品、同题型且不与本卷已有题目重复，候选列表自动将无相似冲突题目置顶并对相似候选标出冲突题号；
    - 当日试卷号 `paper_code` 采用 `MAX(后缀) + 1` 生成（防止删卷后再次组卷唯一键冲突）；支持试卷归档/还原（归档试卷重新导出仍保留 `archived` 状态）与任意状态硬删除（自动回退 `exposure_count`）；
    - 考前试做按试卷快照分值真实计分（100 分制、及格线判定、多选少选得一半分）；单题换题事务内同步更新未完成试做的 `paper_pilot_answers`（含 `question_content_version`）；读取试做与已完成健康报告以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告；试做页保存单题失败时必须中止切题与交卷。
 
