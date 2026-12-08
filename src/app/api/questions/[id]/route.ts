@@ -483,7 +483,7 @@ export async function PATCH(
       if (!d.force_overwrite && d.expected_updated_at) {
         const dbMs = new Date(locked.rows[0].updated_at).getTime();
         const expMs = new Date(d.expected_updated_at).getTime();
-        if (Number.isFinite(dbMs) && Number.isFinite(expMs) && Math.abs(dbMs - expMs) > 500) {
+        if (Number.isFinite(dbMs) && Number.isFinite(expMs) && dbMs !== expMs) {
           const who = locked.rows[0].updated_by_name || "其他用户";
           const timeStr = new Date(locked.rows[0].updated_at).toLocaleTimeString("zh-CN", {
             hour: "2-digit",

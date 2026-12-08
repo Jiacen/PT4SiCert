@@ -208,11 +208,13 @@ export default function QuestionEditor({
     approveAfterSave: boolean;
   } | null>(null);
   const expectedUpdatedAtRef = useRef<string>(initial?.updated_at || "");
+  const loadedQuestionIdRef = useRef<number | undefined>(initial?.id);
   useEffect(() => {
-    if (initial?.updated_at) {
-      expectedUpdatedAtRef.current = initial.updated_at;
+    if (initial?.id !== loadedQuestionIdRef.current) {
+      loadedQuestionIdRef.current = initial?.id;
+      expectedUpdatedAtRef.current = initial?.updated_at || "";
+      setConflictInfo(null);
     }
-    setConflictInfo(null);
   }, [initial?.id, initial?.updated_at]);
 
   // Dual-engine dedup state
@@ -374,7 +376,10 @@ export default function QuestionEditor({
               Boolean(parsed?.stem_media_ids?.length) ||
               Boolean(parsed?.options?.some((o) => o.option_text?.trim() || o.media_id)) ||
               Boolean(parsed?.correct_answer?.trim()) ||
-              Boolean(parsed?.analysis?.trim());
+              Boolean(parsed?.analysis?.trim()) ||
+              Boolean(parsed?.analysis_media_ids?.length) ||
+              Boolean(parsed?.internal_note?.trim()) ||
+              Boolean(parsed?.external_author_name?.trim());
             if (meaningful) {
               setPendingLocalDraft(parsed);
             } else {

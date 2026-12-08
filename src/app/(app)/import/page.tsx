@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Download, Upload, AlertTriangle, CheckCircle2, FileText } from "lucide-react";
 import { hasPermission } from "@/lib/permissions";
@@ -94,6 +94,7 @@ export default function BulkImportPage() {
     imported_count: number;
     short_codes: string[];
   } | null>(null);
+  const previewGenRef = useRef(0);
 
   useEffect(() => {
     Promise.all([fetch("/api/dictionaries").then((r) => r.json()), fetch("/api/auth/me").then((r) => r.json())]).then(
@@ -112,6 +113,8 @@ export default function BulkImportPage() {
   );
 
   async function handleFileUpload(file: File) {
+    if (committing) return;
+    const gen = ++previewGenRef.current;
     setError("");
     setCommittedResult(null);
     setParsing(true);
@@ -127,6 +130,7 @@ export default function BulkImportPage() {
       const res = await fetch("/api/import/preview", { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "解析失败");
+      if (gen !== previewGenRef.current) return;
       const list = (data.items || []) as PreviewItem[];
       setItems(list);
       setPreviewSummary({
@@ -144,9 +148,13 @@ export default function BulkImportPage() {
           .map((x) => x.row_index)
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "解析失败");
+      if (gen === previewGenRef.current) {
+        setError(e instanceof Error ? e.message : "解析失败");
+      }
     } finally {
-      setParsing(false);
+      if (gen === previewGenRef.current) {
+        setParsing(false);
+      }
     }
   }
 
@@ -167,6 +175,8 @@ export default function BulkImportPage() {
   }
 
   async function handleCommit() {
+    if (parsing || committing) return;
+    const gen = previewGenRef.current;
     setError("");
     const selected = items.filter((it) => checkedRows.includes(it.row_index));
     if (selected.length === 0) {
@@ -204,9 +214,11 @@ export default function BulkImportPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "入库失败");
       setCommittedResult(data);
-      setItems([]);
-      setCheckedRows([]);
-      setPreviewSummary(null);
+      if (gen === previewGenRef.current) {
+        setItems([]);
+        setCheckedRows([]);
+        setPreviewSummary(null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "入库失败");
     } finally {
@@ -320,13 +332,17 @@ export default function BulkImportPage() {
             解析时开启 AI 语义查重
           </label>
 
-          <label className="inline-flex items-center gap-2 px-4 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-sm font-medium cursor-pointer">
+          <label
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-sm font-medium ${
+              parsing || committing ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+            }`}
+          >
             <Upload className="w-4 h-4" />
             {parsing ? "正在解析与查重..." : "选择 Word (.docx) 文件并预览"}
             <input
               type="file"
               accept=".docx"
-              disabled={parsing}
+              disabled={parsing || committing}
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];

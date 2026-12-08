@@ -18,6 +18,7 @@ export async function GET() {
   const client = await pool.connect();
   let qRes, optRes, mediaRes, courseMapRes, dictSubjRes, dictTopicRes;
   try {
+    await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     qRes = await client.query<{
       id: string;
       short_code: string;
@@ -76,6 +77,10 @@ export async function GET() {
        FROM topics t JOIN subjects s ON s.id = t.subject_id
        ORDER BY s.sort_order ASC, t.sort_order ASC`
     );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
   } finally {
     client.release();
   }

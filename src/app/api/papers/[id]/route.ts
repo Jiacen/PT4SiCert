@@ -228,6 +228,25 @@ export async function PATCH(
   }
 
   const d = parsed.data;
+  if (d.export_as_indefinite !== undefined && !auth.user.is_super_admin) {
+    return NextResponse.json({ error: "仅超级管理员可修改导出题型设置" }, { status: 403 });
+  }
+  if (d.status === "archived" || d.status === "restore") {
+    if (!auth.user.is_super_admin) {
+      return NextResponse.json({ error: "仅超级管理员可归档或恢复试卷" }, { status: 403 });
+    }
+  }
+
+  const curRes = await query<{ status: string }>(`SELECT status FROM exam_papers WHERE id = $1`, [
+    paperId,
+  ]);
+  if (curRes.rows.length === 0) {
+    return NextResponse.json({ error: "试卷不存在" }, { status: 404 });
+  }
+  if (curRes.rows[0].status === "archived" && d.status !== undefined && !auth.user.is_super_admin) {
+    return NextResponse.json({ error: "仅超级管理员可恢复已归档试卷" }, { status: 403 });
+  }
+
   const sets: string[] = ["updated_at = now()"];
   const vals: unknown[] = [];
 
@@ -240,11 +259,6 @@ export async function PATCH(
     sets.push(`export_as_indefinite = $${vals.length}`);
   }
   if (d.status !== undefined) {
-    if (d.status === "archived" || d.status === "restore") {
-      if (!auth.user.is_super_admin) {
-        return NextResponse.json({ error: "仅超级管理员可归档或恢复试卷" }, { status: 403 });
-      }
-    }
     if (d.status === "restore") {
       sets.push(
         `status = CASE WHEN exported_at IS NOT NULL THEN 'exported' WHEN locked_at IS NOT NULL THEN 'locked' ELSE 'draft' END`

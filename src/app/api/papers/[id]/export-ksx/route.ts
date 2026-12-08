@@ -144,15 +144,21 @@ export async function GET(
       [paperId]
     );
 
-    if (isFirstExport && itemsRes.rows.length > 0) {
-      const qIds = Array.from(new Set(itemsRes.rows.map((r) => Number(r.question_id))));
-      await client.query(
-        `UPDATE questions
-         SET exposure_count = exposure_count + 1,
-             last_used_at = now()
-         WHERE id = ANY($1::bigint[])`,
-        [qIds]
+    if (isFirstExport) {
+      const lockedItemsRes = await client.query<{ question_id: string }>(
+        `SELECT question_id FROM exam_paper_items WHERE paper_id = $1`,
+        [paperId]
       );
+      if (lockedItemsRes.rows.length > 0) {
+        const qIds = Array.from(new Set(lockedItemsRes.rows.map((r) => Number(r.question_id))));
+        await client.query(
+          `UPDATE questions
+           SET exposure_count = exposure_count + 1,
+               last_used_at = now()
+           WHERE id = ANY($1::bigint[])`,
+          [qIds]
+        );
+      }
     }
   });
 

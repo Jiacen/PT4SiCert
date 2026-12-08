@@ -431,6 +431,74 @@ export async function POST(req: NextRequest) {
                   (q.mutex_group_id === null || !usedMutexGroups.has(q.mutex_group_id))))
           );
 
+        // KAAS 简单模式：在当前考点行内按各题型实际可用老/新题上下限分配每题型的老题配额，
+        // 避免先抽题型把老/新配额用偏导致后续题型被迫打破 50/50 比例
+        const typeLegacyLeft: Record<"single" | "multiple" | "blank", number> = {
+          single: 0,
+          multiple: 0,
+          blank: 0,
+        };
+        const typeNewLeft: Record<"single" | "multiple" | "blank", number> = {
+          single: rm.plan.single,
+          multiple: rm.plan.multiple,
+          blank: rm.plan.blank,
+        };
+        if (kaasEasyMode) {
+          const rowAvail = eligible();
+          const minLegByType: Record<"single" | "multiple" | "blank", number> = {
+            single: 0,
+            multiple: 0,
+            blank: 0,
+          };
+          const maxLegByType: Record<"single" | "multiple" | "blank", number> = {
+            single: 0,
+            multiple: 0,
+            blank: 0,
+          };
+          for (const qt of typesOrder) {
+            const needQt = rm.plan[qt];
+            const qtPool = rowAvail.filter((q) => q.question_type === qt);
+            const availLegQt = qtPool.filter(isLegacyQuestion).length;
+            const availNewQt = qtPool.length - availLegQt;
+            minLegByType[qt] = Math.max(0, needQt - availNewQt);
+            maxLegByType[qt] = Math.min(needQt, availLegQt);
+            typeLegacyLeft[qt] = Math.min(
+              maxLegByType[qt],
+              Math.max(minLegByType[qt], Math.round(needQt * (rm.legacyLeft / Math.max(1, rm.need))))
+            );
+            typeNewLeft[qt] = needQt - typeLegacyLeft[qt];
+          }
+          let rowLegSum =
+            typeLegacyLeft.single + typeLegacyLeft.multiple + typeLegacyLeft.blank;
+          let typeGuard = rm.need + 10;
+          while (rowLegSum < rm.legacyLeft && typeGuard-- > 0) {
+            const qtCand = typesOrder
+              .filter((qt) => typeLegacyLeft[qt] < maxLegByType[qt])
+              .sort(
+                (a, b) =>
+                  typeLegacyLeft[a] / Math.max(1, rm.plan[a]) -
+                  typeLegacyLeft[b] / Math.max(1, rm.plan[b])
+              )[0];
+            if (!qtCand) break;
+            typeLegacyLeft[qtCand]++;
+            typeNewLeft[qtCand]--;
+            rowLegSum++;
+          }
+          while (rowLegSum > rm.legacyLeft && typeGuard-- > 0) {
+            const qtCand = typesOrder
+              .filter((qt) => typeLegacyLeft[qt] > minLegByType[qt])
+              .sort(
+                (a, b) =>
+                  typeLegacyLeft[b] / Math.max(1, rm.plan[b]) -
+                  typeLegacyLeft[a] / Math.max(1, rm.plan[a])
+              )[0];
+            if (!qtCand) break;
+            typeLegacyLeft[qtCand]--;
+            typeNewLeft[qtCand]++;
+            rowLegSum--;
+          }
+        }
+
         for (const qt of typesOrder) {
           let remainingForType = rm.plan[qt];
           while (remainingForType > 0) {
@@ -482,19 +550,31 @@ export async function POST(req: NextRequest) {
             let poolToRank = matching;
             let ignoreRecentAvoid = false;
             if (kaasEasyMode) {
-              const remRow = rm.legacyLeft + rm.newLeft;
+              const remType = typeLegacyLeft[qt] + typeNewLeft[qt];
               const wantLegacy =
-                rm.legacyLeft > 0 && (rm.newLeft <= 0 || rm.legacyLeft / Math.max(1, remRow) >= 0.5);
+                typeLegacyLeft[qt] > 0 &&
+                (typeNewLeft[qt] <= 0 || typeLegacyLeft[qt] / Math.max(1, remType) >= 0.5);
               if (wantLegacy) {
                 const legacyMatching = matching.filter(isLegacyQuestion);
                 if (legacyMatching.length > 0) {
                   poolToRank = legacyMatching;
                   ignoreRecentAvoid = true;
+                } else {
+                  const legacyAnyDiff = candsOfType.filter(isLegacyQuestion);
+                  if (legacyAnyDiff.length > 0) {
+                    poolToRank = legacyAnyDiff;
+                    ignoreRecentAvoid = true;
+                  }
                 }
               } else {
                 const newMatching = matching.filter((q) => !isLegacyQuestion(q));
                 if (newMatching.length > 0) {
                   poolToRank = newMatching;
+                } else {
+                  const newAnyDiff = candsOfType.filter((q) => !isLegacyQuestion(q));
+                  if (newAnyDiff.length > 0) {
+                    poolToRank = newAnyDiff;
+                  }
                 }
               }
             }
@@ -515,9 +595,13 @@ export async function POST(req: NextRequest) {
                 paperLegacyRemaining = Math.max(0, paperLegacyRemaining - 1);
                 if (rm.legacyLeft > 0) rm.legacyLeft--;
                 else if (rm.newLeft > 0) rm.newLeft--;
+                if (typeLegacyLeft[qt] > 0) typeLegacyLeft[qt]--;
+                else if (typeNewLeft[qt] > 0) typeNewLeft[qt]--;
               } else {
                 if (rm.newLeft > 0) rm.newLeft--;
                 else if (rm.legacyLeft > 0) rm.legacyLeft--;
+                if (typeNewLeft[qt] > 0) typeNewLeft[qt]--;
+                else if (typeLegacyLeft[qt] > 0) typeLegacyLeft[qt]--;
               }
             }
             if (chosen.mutex_group_id !== null) usedMutexGroups.add(chosen.mutex_group_id);

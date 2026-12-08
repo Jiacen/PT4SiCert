@@ -71,15 +71,6 @@ export async function POST(req: NextRequest) {
 
         const cleanedStemPreview = cleanText(it.stem);
         const normStemPreview = normalizeStem(cleanedStemPreview);
-        const prevIdx = seenBatchNorms.get(normStemPreview);
-        if (prevIdx !== undefined) {
-          throw Object.assign(
-            new Error(`第 ${i + 1} 题与本批第 ${prevIdx} 题题干完全重复，请取消勾选其中一题后再提交`),
-            { status: 400 }
-          );
-        }
-        seenBatchNorms.set(normStemPreview, i + 1);
-
         const normAns = normalizeAnswer(it.question_type, it.correct_answer);
         const effOpts = it.options
           .map((o) => ({
@@ -88,6 +79,22 @@ export async function POST(req: NextRequest) {
             media_id: o.media_id ?? null,
           }))
           .filter((o) => o.option_text.length > 0 || o.media_id !== null);
+
+        const exactBatchKey = JSON.stringify([
+          normStemPreview,
+          it.question_type,
+          [...it.stem_media_ids].sort((a, b) => a - b),
+          effOpts.map((o) => [o.option_label, o.option_text, o.media_id]),
+          normAns,
+        ]);
+        const prevIdx = seenBatchNorms.get(exactBatchKey);
+        if (prevIdx !== undefined) {
+          throw Object.assign(
+            new Error(`第 ${i + 1} 题与本批第 ${prevIdx} 题完全重复，请取消勾选其中一题后再提交`),
+            { status: 400 }
+          );
+        }
+        seenBatchNorms.set(exactBatchKey, i + 1);
 
         if (it.question_type !== "blank") {
           if (effOpts.length < 4) {
