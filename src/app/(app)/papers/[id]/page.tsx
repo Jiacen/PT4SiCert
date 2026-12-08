@@ -57,7 +57,17 @@ interface PaperDetailResponse {
     export_as_indefinite: boolean;
     status: string;
     creator_name: string;
-    blueprint_snapshot: { warnings?: string[] };
+    blueprint_snapshot: {
+      warnings?: string[];
+      kaas_easy_mode?: boolean;
+      kaas_easy_summary?: {
+        target_legacy: number;
+        target_new: number;
+        actual_legacy: number;
+        actual_new: number;
+        exposure_threshold: number;
+      } | null;
+    };
   };
   items: PaperItem[];
   pilot_runs: PilotRun[];
@@ -100,6 +110,7 @@ export default function PaperDetailPage() {
   const [data, setData] = useState<PaperDetailResponse | null>(null);
   const [users, setUsers] = useState<Array<{ id: number; display_name: string; username?: string }>>([]);
   const [canExport, setCanExport] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [testerId, setTesterId] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -122,6 +133,7 @@ export default function PaperDetailPage() {
       if (pRes.ok) setData(pData);
       setUsers(dData.users || []);
       setCanExport(hasPermission(meData.user, "paper:export"));
+      setIsSuperAdmin(Boolean(meData.user?.is_super_admin));
       if (dData.users?.length > 0 && testerId === 0) setTesterId(dData.users[0].id);
     } finally {
       setLoading(false);
@@ -257,6 +269,27 @@ export default function PaperDetailPage() {
           <div className="flex items-center gap-2.5 flex-wrap">
             <span className="font-mono text-sm font-bold text-[#007a7c]">{paper.paper_code}</span>
             <h1 className="text-xl font-semibold text-slate-900">{paper.title}</h1>
+            {paper.blueprint_snapshot?.kaas_easy_mode &&
+              paper.blueprint_snapshot?.kaas_easy_summary && (
+                <span
+                  title={`老题判定：首批 KAAS 原题或曝光 ≥ ${paper.blueprint_snapshot.kaas_easy_summary.exposure_threshold} 次`}
+                  className="text-xs px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 font-medium"
+                >
+                  KAAS 简单模式：经典老题 {paper.blueprint_snapshot.kaas_easy_summary.actual_legacy} 题（
+                  {Math.round(
+                    (paper.blueprint_snapshot.kaas_easy_summary.actual_legacy /
+                      Math.max(1, items.length)) *
+                      100
+                  )}
+                  %）· 新题 {paper.blueprint_snapshot.kaas_easy_summary.actual_new} 题（
+                  {Math.round(
+                    (paper.blueprint_snapshot.kaas_easy_summary.actual_new /
+                      Math.max(1, items.length)) *
+                      100
+                  )}
+                  %）
+                </span>
+              )}
           </div>
           <div className="text-xs text-slate-500 mt-1 space-x-3">
             <span>共 {items.length} 题（单 {singleCnt} / 多 {multiCnt} / 填 {blankCnt}）</span>
@@ -266,14 +299,16 @@ export default function PaperDetailPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap text-xs">
-          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-slate-200 bg-white cursor-pointer">
-            <input
-              type="checkbox"
-              checked={paper.export_as_indefinite}
-              onChange={toggleIndefinite}
-            />
-            选择题不定项混排导出（考试星按多选）
-          </label>
+          {canExport && (
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-slate-200 bg-white cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paper.export_as_indefinite}
+                onChange={toggleIndefinite}
+              />
+              选择题不定项混排导出（考试星按多选）
+            </label>
+          )}
           {canSwap && (
             <button
               onClick={lockPaper}
@@ -282,26 +317,30 @@ export default function PaperDetailPage() {
               <Lock className="w-3.5 h-3.5" /> 锁定试卷
             </button>
           )}
-          <button
-            onClick={toggleArchivePaper}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            {paper.status === "archived" ? (
-              <>
-                <ArchiveRestore className="w-3.5 h-3.5" /> 取消归档
-              </>
-            ) : (
-              <>
-                <Archive className="w-3.5 h-3.5" /> 归档试卷
-              </>
-            )}
-          </button>
-          <button
-            onClick={deletePaper}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> 删除
-          </button>
+          {isSuperAdmin && (
+            <>
+              <button
+                onClick={toggleArchivePaper}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {paper.status === "archived" ? (
+                  <>
+                    <ArchiveRestore className="w-3.5 h-3.5" /> 取消归档
+                  </>
+                ) : (
+                  <>
+                    <Archive className="w-3.5 h-3.5" /> 归档试卷
+                  </>
+                )}
+              </button>
+              <button
+                onClick={deletePaper}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> 删除
+              </button>
+            </>
+          )}
           {canExport ? (
             <a
               href={`/api/papers/${paper.id}/export-ksx`}
@@ -311,7 +350,7 @@ export default function PaperDetailPage() {
             </a>
           ) : (
             <span className="inline-flex items-center gap-1 px-3 py-2 rounded border border-slate-200 bg-slate-50 text-slate-500">
-              <Lock className="w-3.5 h-3.5" /> 导出考试星仅限超级管理员
+              <Lock className="w-3.5 h-3.5" /> 导出、归档与删除仅限超级管理员
             </span>
           )}
         </div>

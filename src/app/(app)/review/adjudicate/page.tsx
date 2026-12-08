@@ -16,6 +16,9 @@ import {
   ShieldAlert,
   ChevronDown,
   ChevronUp,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { hasPermission } from "@/lib/permissions";
 import {
@@ -80,6 +83,7 @@ interface ActiveUser {
 }
 
 type AdjTab = "disputes" | "pending" | "retired";
+type ShortCodeSort = "" | "short_code_asc" | "short_code_desc";
 
 const TAB_HINT: Record<AdjTab, string> = {
   disputes:
@@ -105,11 +109,17 @@ const VOTE_LABEL: Record<string, { text: string; cls: string }> = {
 
 const PAGE_SIZE = 25;
 
-function buildAdjudicateUrl(tab: AdjTab, groupId: number, page: number): string {
+function buildAdjudicateUrl(
+  tab: AdjTab,
+  groupId: number,
+  page: number,
+  sort: ShortCodeSort = ""
+): string {
   const sp = new URLSearchParams();
   sp.set("tab", tab);
   if (groupId > 0) sp.set("group_id", String(groupId));
   if (page > 1) sp.set("page", String(page));
+  if (sort) sp.set("sort", sort);
   return `/review/adjudicate?${sp.toString()}`;
 }
 
@@ -126,19 +136,28 @@ function AdjudicateInner() {
   const groupId = Number.isInteger(rawGroup) && rawGroup > 0 ? rawGroup : 0;
   const rawPage = Number(searchParams.get("page") || "1");
   const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawSortParam = searchParams.get("sort");
+  const sort: ShortCodeSort =
+    rawSortParam === "short_code_asc" || rawSortParam === "short_code_desc" ? rawSortParam : "";
 
   const [resolvedTab, setResolvedTab] = useState<AdjTab>(explicitTab || "disputes");
   const tab: AdjTab = explicitTab || resolvedTab;
 
   const updateQuery = useCallback(
-    (nextTab: AdjTab, nextGroupId: number, nextPage: number) => {
+    (nextTab: AdjTab, nextGroupId: number, nextPage: number, nextSort: ShortCodeSort = sort) => {
       setResolvedTab(nextTab);
-      router.replace(buildAdjudicateUrl(nextTab, nextGroupId, nextPage), { scroll: false });
+      router.replace(buildAdjudicateUrl(nextTab, nextGroupId, nextPage, nextSort), { scroll: false });
     },
-    [router]
+    [router, sort]
   );
 
-  const currentListUrl = buildAdjudicateUrl(tab, groupId, page);
+  const toggleShortCodeSort = useCallback(() => {
+    const nextSort: ShortCodeSort =
+      sort === "" ? "short_code_asc" : sort === "short_code_asc" ? "short_code_desc" : "";
+    updateQuery(tab, groupId, 1, nextSort);
+  }, [sort, tab, groupId, updateQuery]);
+
+  const currentListUrl = buildAdjudicateUrl(tab, groupId, page, sort);
   const fromParam = encodeURIComponent(currentListUrl);
 
   const [groups, setGroups] = useState<GroupStat[]>([]);
@@ -201,6 +220,7 @@ function AdjudicateInner() {
       params.set("page", String(page));
       params.set("page_size", String(PAGE_SIZE));
       if (groupId > 0) params.set("group_id", String(groupId));
+      if (sort) params.set("sort", sort);
 
       const res = await fetch(`/api/reviews/adjudicate?${params.toString()}`, {
         signal: controller.signal,
@@ -235,7 +255,7 @@ function AdjudicateInner() {
         setLoading(false);
       }
     }
-  }, [explicitTab, groupId, page, updateQuery]);
+  }, [explicitTab, groupId, page, sort, updateQuery]);
 
   const loadBlockedList = useCallback(async () => {
     setBlockedLoading(true);
@@ -412,6 +432,33 @@ function AdjudicateInner() {
             </button>
           );
         })}
+        {tab === "disputes" && (
+          <button
+            type="button"
+            onClick={toggleShortCodeSort}
+            title={
+              sort === "short_code_asc"
+                ? "当前：按短编号升序（点击切换降序）"
+                : sort === "short_code_desc"
+                ? "当前：按短编号降序（点击恢复默认排序）"
+                : "点击按短编号升序排序"
+            }
+            className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full border cursor-pointer transition-colors ${
+              sort
+                ? "bg-teal-50 text-[#007a7c] border-teal-300 font-medium"
+                : "bg-white text-slate-600 border-slate-300 hover:border-teal-400"
+            }`}
+          >
+            短编号排序
+            {sort === "short_code_asc" ? (
+              <ArrowUp className="w-3.5 h-3.5" />
+            ) : sort === "short_code_desc" ? (
+              <ArrowDown className="w-3.5 h-3.5" />
+            ) : (
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+            )}
+          </button>
+        )}
       </div>
 
       {feedback && (
@@ -561,7 +608,31 @@ function AdjudicateInner() {
                       />
                     </th>
                   )}
-                  <th className="px-3 py-2.5 w-36">短编号</th>
+                  <th className="px-3 py-2.5 w-36">
+                    <button
+                      type="button"
+                      onClick={toggleShortCodeSort}
+                      title={
+                        sort === "short_code_asc"
+                          ? "当前：短编号升序（点击切换降序）"
+                          : sort === "short_code_desc"
+                          ? "当前：短编号降序（点击恢复默认排序）"
+                          : "点击按短编号升序排序"
+                      }
+                      className={`inline-flex items-center gap-1 cursor-pointer select-none hover:text-[#007a7c] ${
+                        sort ? "text-[#007a7c] font-semibold" : ""
+                      }`}
+                    >
+                      短编号
+                      {sort === "short_code_asc" ? (
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      ) : sort === "short_code_desc" ? (
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                  </th>
                   <th className="px-3 py-2.5">题干摘要</th>
                   <th className="px-3 py-2.5 w-52">产品 / 考点</th>
                   <th className="px-3 py-2.5 w-28">众评票数</th>
@@ -765,7 +836,31 @@ function AdjudicateInner() {
                       }
                     />
                   </th>
-                  <th className="px-3 py-2.5 w-32">短编号</th>
+                  <th className="px-3 py-2.5 w-36">
+                    <button
+                      type="button"
+                      onClick={toggleShortCodeSort}
+                      title={
+                        sort === "short_code_asc"
+                          ? "当前：短编号升序（点击切换降序）"
+                          : sort === "short_code_desc"
+                          ? "当前：短编号降序（点击恢复默认排序）"
+                          : "点击按短编号升序排序"
+                      }
+                      className={`inline-flex items-center gap-1 cursor-pointer select-none hover:text-[#007a7c] ${
+                        sort ? "text-[#007a7c] font-semibold" : ""
+                      }`}
+                    >
+                      短编号
+                      {sort === "short_code_asc" ? (
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      ) : sort === "short_code_desc" ? (
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                  </th>
                   <th className="px-3 py-2.5">题干摘要</th>
                   <th className="px-3 py-2.5 w-52">产品 / 考点</th>
                   <th className="px-3 py-2.5 w-28">众评票数</th>

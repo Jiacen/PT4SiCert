@@ -35,6 +35,7 @@ export async function GET() {
       prefer_good_quality: boolean;
       avoid_recent_papers: number;
       export_as_indefinite: boolean;
+      kaas_easy_mode: boolean;
       is_preset: boolean;
       is_active: boolean;
       is_archived: boolean;
@@ -45,7 +46,7 @@ export async function GET() {
               target_single, target_multiple, target_blank,
               target_easy, target_medium, target_hard,
               score_single, score_multiple, score_blank, pass_score,
-              prefer_good_quality, avoid_recent_papers, export_as_indefinite,
+              prefer_good_quality, avoid_recent_papers, export_as_indefinite, kaas_easy_mode,
               is_preset, is_active, is_archived, tags, updated_at
        FROM exam_blueprints
        WHERE is_active = true
@@ -106,8 +107,11 @@ export async function GET() {
     ]);
 
     const rotationFactor = Math.max(1, (bp.avoid_recent_papers || 0) + 1);
+    const allowSingle = bp.target_single > 0;
+    const allowMultiple = bp.target_multiple > 0;
+    const allowBlank = bp.target_blank > 0;
 
-    // 整卷跨规则去重后的可用题型库存（按 subject_id:topic_id 聚合去重）
+    // 整卷跨规则去重后的可用题型库存（仅统计本模板启用的题型，按 subject_id:topic_id 聚合去重）
     const matchedTopicKeys = new Set<string>();
     const rules = bpRawRules.map((r, idx) => {
       const sid = Number(r.subject_id);
@@ -121,10 +125,16 @@ export async function GET() {
         if (st.subject_id !== sid) continue;
         if (tSet.size > 0 && !tSet.has(st.topic_id)) continue;
         matchedTopicKeys.add(`${st.subject_id}:${st.topic_id}`);
-        availTotal += st.cnt;
-        if (st.question_type === "single") availSingle += st.cnt;
-        if (st.question_type === "multiple") availMultiple += st.cnt;
-        if (st.question_type === "blank") availBlank += st.cnt;
+        if (st.question_type === "single" && allowSingle) {
+          availSingle += st.cnt;
+          availTotal += st.cnt;
+        } else if (st.question_type === "multiple" && allowMultiple) {
+          availMultiple += st.cnt;
+          availTotal += st.cnt;
+        } else if (st.question_type === "blank" && allowBlank) {
+          availBlank += st.cnt;
+          availTotal += st.cnt;
+        }
       }
       const need = rowNeeds[idx];
       const avoidTarget = need * rotationFactor;
@@ -163,9 +173,9 @@ export async function GET() {
       poolBlank = 0;
     for (const st of stock) {
       if (!matchedTopicKeys.has(`${st.subject_id}:${st.topic_id}`)) continue;
-      if (st.question_type === "single") poolSingle += st.cnt;
-      if (st.question_type === "multiple") poolMultiple += st.cnt;
-      if (st.question_type === "blank") poolBlank += st.cnt;
+      if (st.question_type === "single" && allowSingle) poolSingle += st.cnt;
+      if (st.question_type === "multiple" && allowMultiple) poolMultiple += st.cnt;
+      if (st.question_type === "blank" && allowBlank) poolBlank += st.cnt;
     }
 
     const canAssembleSingle =
@@ -195,6 +205,7 @@ export async function GET() {
       pass_score: Number(bp.pass_score ?? 60),
       tags: bp.tags || [],
       is_archived: Boolean(bp.is_archived),
+      kaas_easy_mode: Boolean(bp.kaas_easy_mode),
       easy_pct: easyPct,
       medium_pct: mediumPct,
       hard_pct: hardPct,
@@ -241,9 +252,9 @@ export async function POST(req: NextRequest) {
            target_single, target_multiple, target_blank,
            target_easy, target_medium, target_hard,
            score_single, score_multiple, score_blank, pass_score,
-           prefer_good_quality, avoid_recent_papers, export_as_indefinite,
+           prefer_good_quality, avoid_recent_papers, export_as_indefinite, kaas_easy_mode,
            is_preset, is_active, tags, is_archived, created_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,true,$18::text[],false,$19)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,false,true,$19::text[],false,$20)
          RETURNING id`,
         [
           d.code,
@@ -263,6 +274,7 @@ export async function POST(req: NextRequest) {
           d.prefer_good_quality,
           d.avoid_recent_papers,
           d.export_as_indefinite,
+          d.kaas_easy_mode,
           d.tags,
           auth.user.id,
         ]

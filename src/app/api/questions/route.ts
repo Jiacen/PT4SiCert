@@ -55,6 +55,13 @@ export async function GET(req: NextRequest) {
   const mutexGroupId = parseSafeInt(searchParams.get("mutex_group_id"), 0, 0, 100000000);
   const page = parseSafeInt(searchParams.get("page"), 1, 1, 100000);
   const pageSize = parseSafeInt(searchParams.get("page_size"), 25, 10, 100);
+  const rawSort = searchParams.get("sort") || "";
+  const orderBy =
+    rawSort === "short_code_asc"
+      ? "q.short_code ASC, q.id ASC"
+      : rawSort === "short_code_desc"
+      ? "q.short_code DESC, q.id DESC"
+      : "q.id DESC";
 
   const whereWithoutStatus: string[] = [];
   const paramsWithoutStatus: unknown[] = [];
@@ -192,7 +199,7 @@ export async function GET(req: NextRequest) {
        JOIN users u ON u.id = q.author_id
        LEFT JOIN mutex_groups mg ON mg.id = q.mutex_group_id
        ${whereSql}
-       ORDER BY q.id DESC
+       ORDER BY ${orderBy}
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, pageSize, offset]
     ),

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus,
   Edit3,
+  Copy,
   Play,
   Trash2,
   CheckCircle2,
@@ -60,6 +61,7 @@ interface Blueprint {
   prefer_good_quality: boolean;
   avoid_recent_papers: number;
   export_as_indefinite: boolean;
+  kaas_easy_mode?: boolean;
   is_preset: boolean;
   rotation_factor?: number;
   stock_status?: "ample" | "partial" | "short";
@@ -111,6 +113,9 @@ export default function BlueprintsPage() {
   // Edit/Create modal state
   const [editOpen, setEditOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingOriginalCode, setEditingOriginalCode] = useState<string>("");
+  const [editingOriginalName, setEditingOriginalName] = useState<string>("");
+  const [clonedFromCode, setClonedFromCode] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -130,9 +135,11 @@ export default function BlueprintsPage() {
   const [preferGood, setPreferGood] = useState(true);
   const [avoidRecent, setAvoidRecent] = useState(2);
   const [exportIndef, setExportIndef] = useState(false);
+  const [kaasEasyMode, setKaasEasyMode] = useState(false);
   const [topicRules, setTopicRules] = useState<EditableTopicRule[]>([]);
   const [savingBp, setSavingBp] = useState(false);
   const [modalError, setModalError] = useState("");
+  const modalFormRef = useRef<HTMLFormElement | null>(null);
 
   // Generate paper modal
   const [genBp, setGenBp] = useState<Blueprint | null>(null);
@@ -140,6 +147,7 @@ export default function BlueprintsPage() {
   const [genAvoidIds, setGenAvoidIds] = useState<number[]>([]);
   const [genIndef, setGenIndef] = useState(false);
   const [genAvoidSimilar, setGenAvoidSimilar] = useState(true);
+  const [genKaasEasyMode, setGenKaasEasyMode] = useState(false);
   const [genError, setGenError] = useState("");
   const [generating, setGenerating] = useState(false);
 
@@ -294,8 +302,28 @@ export default function BlueprintsPage() {
     }
   }
 
+  function buildCloneCode(baseCode: string): string {
+    const existingCodes = new Set(blueprints.map((b) => b.code.toLowerCase()));
+    const cleanBase = baseCode.replace(/[^A-Za-z0-9._-]/g, "").replace(/-COPY(?:-\d+)?$/i, "") || "TPL";
+    const makeCandidate = (suffix: string) => {
+      const maxBaseLen = Math.max(1, 64 - suffix.length);
+      return `${cleanBase.slice(0, maxBaseLen)}${suffix}`;
+    };
+    let candidate = makeCandidate("-COPY");
+    let seq = 2;
+    const maxSeq = existingCodes.size + 2;
+    while (existingCodes.has(candidate.toLowerCase()) && seq <= maxSeq) {
+      candidate = makeCandidate(`-COPY-${seq}`);
+      seq++;
+    }
+    return candidate;
+  }
+
   function openNewBlueprint() {
     setEditingId(null);
+    setEditingOriginalCode("");
+    setEditingOriginalName("");
+    setClonedFromCode(null);
     setCode(`TPL-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`);
     setName("");
     setDescription("");
@@ -315,13 +343,14 @@ export default function BlueprintsPage() {
     setPreferGood(true);
     setAvoidRecent(2);
     setExportIndef(false);
+    setKaasEasyMode(false);
     setTopicRules([
       {
         display_label: "",
         subject_id: subjects[0]?.id || 1,
         topic_ids: [],
         weight_pct: 100,
-        balance_across_topics: true,
+        balance_across_topics: false,
       },
     ]);
     setModalError("");
@@ -330,6 +359,9 @@ export default function BlueprintsPage() {
 
   function openEditBlueprint(bp: Blueprint) {
     setEditingId(bp.id);
+    setEditingOriginalCode(bp.code);
+    setEditingOriginalName(bp.name);
+    setClonedFromCode(null);
     setCode(bp.code);
     setName(bp.name);
     setDescription(bp.description);
@@ -349,6 +381,45 @@ export default function BlueprintsPage() {
     setPreferGood(bp.prefer_good_quality);
     setAvoidRecent(bp.avoid_recent_papers);
     setExportIndef(bp.export_as_indefinite);
+    setKaasEasyMode(Boolean(bp.kaas_easy_mode));
+    setTopicRules(
+      bp.rules.map((r) => ({
+        display_label: r.display_label,
+        subject_id: r.subject_id,
+        topic_ids: [...r.topic_ids],
+        weight_pct: r.weight_pct,
+        balance_across_topics: r.balance_across_topics,
+      }))
+    );
+    setModalError("");
+    setEditOpen(true);
+  }
+
+  function openCloneBlueprint(bp: Blueprint) {
+    setEditingId(null);
+    setEditingOriginalCode("");
+    setEditingOriginalName("");
+    setClonedFromCode(bp.code);
+    setCode(buildCloneCode(bp.code));
+    setName(`${bp.name}（副本）`.slice(0, 160));
+    setDescription(bp.description);
+    setTags([...(bp.tags || [])]);
+    setNewTagInput("");
+    setTargetSingle(bp.target_single);
+    setTargetMultiple(bp.target_multiple);
+    setTargetBlank(bp.target_blank);
+    setScoreSingle(bp.score_single ?? 1);
+    setScoreMultiple(bp.score_multiple ?? 2);
+    setScoreBlank(bp.score_blank ?? 2);
+    setPassScore(bp.pass_score ?? 60);
+    setScoreHint("");
+    setEasyPct(bp.easy_pct);
+    setMediumPct(bp.medium_pct);
+    setHardPct(bp.hard_pct);
+    setPreferGood(bp.prefer_good_quality);
+    setAvoidRecent(bp.avoid_recent_papers);
+    setExportIndef(bp.export_as_indefinite);
+    setKaasEasyMode(Boolean(bp.kaas_easy_mode));
     setTopicRules(
       bp.rules.map((r) => ({
         display_label: r.display_label,
@@ -370,7 +441,7 @@ export default function BlueprintsPage() {
         subject_id: prev[prev.length - 1]?.subject_id || subjects[0]?.id || 1,
         topic_ids: [],
         weight_pct: 0,
-        balance_across_topics: true,
+        balance_across_topics: false,
       },
     ]);
   }
@@ -384,9 +455,18 @@ export default function BlueprintsPage() {
     setTopicRules((prev) => prev.map((r, i) => ({ ...r, weight_pct: even[i] })));
   }
 
-  async function saveBlueprint(e: React.FormEvent) {
-    e.preventDefault();
+  async function submitBlueprint(forceCreateNew: boolean) {
     setModalError("");
+    const cleanCode = code.trim();
+    const cleanName = name.trim();
+    if (cleanName.length < 2) {
+      setModalError("请输入组卷模板名称（至少 2 个字）");
+      return;
+    }
+    if (cleanCode.length < 2) {
+      setModalError("请输入模板代号（至少 2 个字符）");
+      return;
+    }
     if (totalQuestionsPreview <= 0) {
       setModalError("整卷总题数（单选 + 多选 + 填空）必须大于 0");
       return;
@@ -428,16 +508,17 @@ export default function BlueprintsPage() {
       return { ...r, display_label: `${subjName} · ${tNames}`.slice(0, 110) };
     });
 
+    const isCreatingNew = forceCreateNew || !editingId;
     setSavingBp(true);
     try {
-      const url = editingId ? `/api/blueprints/${editingId}` : "/api/blueprints";
-      const method = editingId ? "PUT" : "POST";
+      const url = isCreatingNew ? "/api/blueprints" : `/api/blueprints/${editingId}`;
+      const method = isCreatingNew ? "POST" : "PUT";
       const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          code,
-          name,
+          code: cleanCode,
+          name: cleanName,
           description,
           tags: finalTags,
           target_single: targetSingle,
@@ -453,19 +534,57 @@ export default function BlueprintsPage() {
           prefer_good_quality: preferGood,
           avoid_recent_papers: avoidRecent,
           export_as_indefinite: exportIndef,
+          kaas_easy_mode: finalTags.some((t) => t.toUpperCase() === "KAAS") ? kaasEasyMode : false,
           topic_rules: preparedRules,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存组卷模板失败");
       setEditOpen(false);
-      setFeedback({ type: "ok", text: "组卷模板已保存" });
+      setClonedFromCode(null);
+      if (isCreatingNew) {
+        setTab("active");
+        if (data.id) {
+          setExpandedIds((prev) => (prev.includes(data.id) ? prev : [...prev, data.id]));
+        }
+      }
+      setFeedback({
+        type: "ok",
+        text: isCreatingNew ? `已另存为新组卷模板「${cleanName}」` : "组卷模板已保存",
+      });
       await loadAll();
     } catch (err) {
       setModalError(err instanceof Error ? err.message : "保存失败");
     } finally {
       setSavingBp(false);
     }
+  }
+
+  async function saveBlueprint(e: React.FormEvent) {
+    e.preventDefault();
+    await submitBlueprint(false);
+  }
+
+  async function handleSaveAsNewFromEdit() {
+    // 若编辑时还没改代号，先无缝切换为「复制创建新模板」并自动生成新代号，避免误报 409 冲突
+    if (
+      editingOriginalCode &&
+      code.trim().toLowerCase() === editingOriginalCode.trim().toLowerCase()
+    ) {
+      const srcCode = editingOriginalCode;
+      setEditingId(null);
+      setClonedFromCode(srcCode);
+      setCode(buildCloneCode(srcCode));
+      if (name.trim() === editingOriginalName.trim()) {
+        setName(`${name.trim()}（副本）`.slice(0, 160));
+      }
+      setEditingOriginalCode("");
+      setEditingOriginalName("");
+      setModalError("");
+      modalFormRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    await submitBlueprint(true);
   }
 
   async function toggleArchiveBlueprint(bp: Blueprint) {
@@ -513,6 +632,7 @@ export default function BlueprintsPage() {
     setGenAvoidIds([]);
     setGenIndef(bp.export_as_indefinite);
     setGenAvoidSimilar(true);
+    setGenKaasEasyMode(Boolean(bp.kaas_easy_mode));
     setGenError("");
   }
 
@@ -522,6 +642,7 @@ export default function BlueprintsPage() {
     setGenerating(true);
     setGenError("");
     setFeedback(null);
+    const isKaasBp = (genBp.tags || []).some((t) => t.trim().toUpperCase() === "KAAS");
     try {
       const res = await fetch("/api/papers", {
         method: "POST",
@@ -532,6 +653,7 @@ export default function BlueprintsPage() {
           avoid_paper_ids: genAvoidIds,
           export_as_indefinite: genIndef,
           avoid_similar_in_paper: genAvoidSimilar,
+          ...(isKaasBp ? { kaas_easy_mode: genKaasEasyMode } : {}),
         }),
       });
       const data = await res.json();
@@ -750,15 +872,30 @@ export default function BlueprintsPage() {
                           {bp.target_medium}）· 难 {bp.hard_pct}%（{bp.target_hard}）
                         </span>
                         <span className="text-slate-600">
-                          分值：单 {bp.score_single ?? 1} / 多 {bp.score_multiple ?? 2}
-                          {bp.target_blank > 0 ? ` / 填 ${bp.score_blank ?? 2}` : ""}（及格{" "}
-                          {bp.pass_score ?? 60} 分）
+                          分值：
+                          {[
+                            bp.target_single > 0 ? `单 ${bp.score_single ?? 1}` : null,
+                            bp.target_multiple > 0 ? `多 ${bp.score_multiple ?? 2}` : null,
+                            bp.target_blank > 0 ? `填 ${bp.score_blank ?? 2}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" / ")}
+                          （及格 {bp.pass_score ?? 60} 分）
                         </span>
                         <span className="text-slate-500">避重：近 {bp.avoid_recent_papers} 期</span>
                         <span className="text-slate-400">共 {bp.rules.length} 个考点行</span>
                         {bp.export_as_indefinite && (
                           <span className="text-purple-700 font-medium">不定项混排</span>
                         )}
+                        {bp.kaas_easy_mode &&
+                          (bp.tags || []).some((t) => t.trim().toUpperCase() === "KAAS") && (
+                            <span
+                              title="默认开启 KAAS 简单模式：约 50% 经典老题保底 + 50% 新题避重"
+                              className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[11px] font-medium"
+                            >
+                              简单模式（50% 老题保底）
+                            </span>
+                          )}
                       </div>
                     </div>
                   </button>
@@ -771,6 +908,14 @@ export default function BlueprintsPage() {
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" /> 编辑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openCloneBlueprint(bp)}
+                      title="继承此模板全部设置，复制并另存为新模板"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-teal-200 bg-teal-50/60 hover:bg-teal-50 text-xs font-medium text-teal-800 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> 复制
                     </button>
                     <button
                       type="button"
@@ -818,13 +963,19 @@ export default function BlueprintsPage() {
                           <th className="px-3 py-2 w-48">产品 / 技术对象</th>
                           <th className="px-3 py-2">包含的一级考点</th>
                           <th className="px-3 py-2 text-center w-36">考点占比（折算题数）</th>
-                          <th className="px-4 py-2 text-right w-56">实时已审核库存</th>
+                          <th className="px-4 py-2 text-right w-64">实时已审核库存</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {bp.rules.map((r, i) => {
                           const avail = r.available || { total: 0, single: 0, multiple: 0, blank: 0 };
                           const st = r.stock_status || (r.sufficient ? "ample" : "short");
+                          const needGap = Math.max(0, r.need - avail.total);
+                          const avoidGap = r.avoid_target ? Math.max(0, r.avoid_target - avail.total) : 0;
+                          const availParts: string[] = [];
+                          if (bp.target_single > 0) availParts.push(`单 ${avail.single}`);
+                          if (bp.target_multiple > 0) availParts.push(`多 ${avail.multiple}`);
+                          if (bp.target_blank > 0) availParts.push(`填 ${avail.blank}`);
                           return (
                             <tr
                               key={i}
@@ -838,7 +989,21 @@ export default function BlueprintsPage() {
                             >
                               <td className="px-4 py-2 font-mono text-slate-400">{i + 1}</td>
                               <td className="px-3 py-2 font-medium text-slate-800">{r.subject_name}</td>
-                              <td className="px-3 py-2 text-slate-700">{renderTopicScope(r)}</td>
+                              <td className="px-3 py-2 text-slate-700">
+                                {renderTopicScope(r)}
+                                {(r.topic_ids.length === 0 || r.topic_ids.length > 1) && (
+                                  <span
+                                    title={
+                                      r.balance_across_topics
+                                        ? "行内多考点尽量按数量均分抽取"
+                                        : "行内多考点合并为同一题池按自然比例混合随机抽取"
+                                    }
+                                    className="inline-block ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-medium align-middle"
+                                  >
+                                    {r.balance_across_topics ? "均分抽题" : "混合随机"}
+                                  </span>
+                                )}
+                              </td>
                               <td className="px-3 py-2 text-center font-mono tabular-nums">
                                 <span className="font-semibold text-slate-900">{r.weight_pct}%</span>
                                 <span className="text-slate-400 ml-1">（{r.need} 题）</span>
@@ -855,13 +1020,21 @@ export default function BlueprintsPage() {
                                 >
                                   {avail.total} 题
                                 </span>
-                                <span className="text-slate-400 ml-1.5">
-                                  （单 {avail.single} / 多 {avail.multiple}
-                                  {avail.blank > 0 ? ` / 填 ${avail.blank}` : ""}）
-                                </span>
+                                {availParts.length > 0 && (
+                                  <span className="text-slate-400 ml-1.5">
+                                    （{availParts.join(" / ")}）
+                                  </span>
+                                )}
+                                {st === "short" && (
+                                  <span className="block text-[10px] text-rose-600 mt-0.5">
+                                    {bp.avoid_recent_papers > 0 && r.avoid_target
+                                      ? `距组 1 套还缺 ${needGap} 题 · ${bp.rotation_factor}x 目标 ${r.avoid_target} 题（还缺 ${avoidGap} 题）`
+                                      : `目标 ${r.need} 题，还缺 ${needGap} 题`}
+                                  </span>
+                                )}
                                 {st === "partial" && r.avoid_target && (
                                   <span className="block text-[10px] text-amber-700 mt-0.5">
-                                    避重 {bp.rotation_factor}x 需 {r.avoid_target} 题
+                                    {bp.rotation_factor}x 目标 {r.avoid_target} 题，还缺 {avoidGap} 题
                                   </span>
                                 )}
                               </td>
@@ -912,7 +1085,11 @@ export default function BlueprintsPage() {
           <div className="bg-white rounded-lg shadow-xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
               <h2 className="text-base font-semibold text-slate-900">
-                {editingId ? "编辑组卷模板" : "新建组卷模板"}
+                {editingId
+                  ? "编辑组卷模板"
+                  : clonedFromCode
+                  ? `复制为新组卷模板（源自 ${clonedFromCode}）`
+                  : "新建组卷模板"}
               </h2>
               <button
                 onClick={() => setEditOpen(false)}
@@ -922,7 +1099,13 @@ export default function BlueprintsPage() {
               </button>
             </div>
 
-            <form onSubmit={saveBlueprint} className="p-5 space-y-5 overflow-y-auto text-xs">
+            <form ref={modalFormRef} onSubmit={saveBlueprint} className="p-5 space-y-5 overflow-y-auto text-xs">
+              {clonedFromCode && !editingId && (
+                <div className="rounded border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs text-teal-800">
+                  已继承「<b>{clonedFromCode}</b>」的全部题型、分值、难度与考点配置。请确认下方新模板名称与代号，可自由修改细节，保存后将创建独立新模板，<b>不会影响原模板</b>。
+                </div>
+              )}
+
               {modalError && (
                 <div className="rounded border border-red-300 bg-red-50 px-3.5 py-2 text-sm text-red-700">
                   {modalError}
@@ -1450,6 +1633,24 @@ export default function BlueprintsPage() {
                 </label>
               </div>
 
+              {[...tags, ...(newTagInput.trim() ? [newTagInput.trim()] : [])].some(
+                (t) => t.trim().toUpperCase() === "KAAS"
+              ) && (
+                <div className="rounded-md border border-sky-200 bg-sky-50/60 px-3 py-2.5">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kaasEasyMode}
+                      onChange={(e) => setKaasEasyMode(e.target.checked)}
+                      className="rounded border-slate-300 text-sky-700"
+                    />
+                    <span className="font-medium text-slate-900">
+                      开启 KAAS 简单模式（50% 经典老题保底 + 50% 新题避重）
+                    </span>
+                  </label>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"
@@ -1458,12 +1659,27 @@ export default function BlueprintsPage() {
                 >
                   取消
                 </button>
+                {editingId !== null && (
+                  <button
+                    type="button"
+                    disabled={savingBp}
+                    onClick={handleSaveAsNewFromEdit}
+                    title="保留原模板不变，将当前表单配置另存为一份新模板"
+                    className="inline-flex items-center gap-1 px-4 py-2 rounded border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-medium disabled:opacity-60 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> 另存为新模板
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={savingBp}
                   className="px-5 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white font-medium disabled:opacity-60 cursor-pointer"
                 >
-                  {savingBp ? "保存中..." : "保存组卷模板"}
+                  {savingBp
+                    ? "保存中..."
+                    : clonedFromCode && !editingId
+                    ? "保存为新模板"
+                    : "保存组卷模板"}
                 </button>
               </div>
             </form>
@@ -1559,6 +1775,25 @@ export default function BlueprintsPage() {
                   </span>
                 </label>
               </div>
+
+              {(genBp.tags || []).some((t) => t.trim().toUpperCase() === "KAAS") && (
+                <div className="rounded-md border border-sky-200 bg-sky-50/60 px-3 py-2.5">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={genKaasEasyMode}
+                      onChange={(e) => {
+                        setGenKaasEasyMode(e.target.checked);
+                        setGenError("");
+                      }}
+                      className="rounded border-slate-300 text-sky-700"
+                    />
+                    <span className="font-medium text-slate-900">
+                      开启 KAAS 简单模式（50% 经典老题保底 + 50% 新题避重）
+                    </span>
+                  </label>
+                </div>
+              )}
 
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input

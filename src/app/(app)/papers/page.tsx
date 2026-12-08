@@ -32,6 +32,7 @@ export default function PapersPage() {
   const [papers, setPapers] = useState<PaperRow[]>([]);
   const [canExport, setCanExport] = useState(false);
   const [canManage, setCanManage] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [tab, setTab] = useState<"active" | "archived">("active");
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -44,6 +45,7 @@ export default function PapersPage() {
       setPapers(data.papers || []);
       setCanExport(hasPermission(me.user, "paper:export"));
       setCanManage(hasPermission(me.user, "paper:manage"));
+      setIsSuperAdmin(Boolean(me.user?.is_super_admin));
     } finally {
       setLoading(false);
     }
@@ -103,7 +105,7 @@ export default function PapersPage() {
           <p className="text-sm text-slate-500 mt-0.5">
             {canExport
               ? "查看历史组卷、单题换题、指派内部试做验卷、归档历史卷，并一键导出考试星零报错 .docx"
-              : "查看历史组卷、单题换题、指派内部试做验卷与归档管理（导出考试星 .docx 仅限超级管理员）"}
+              : "查看历史组卷、单题换题与指派内部试做验卷（导出、归档与删除仅限超级管理员）"}
           </p>
         </div>
         {canManage && (
@@ -232,7 +234,7 @@ export default function PapersPage() {
                             <Download className="w-3.5 h-3.5" /> 导出考试星
                           </a>
                         )}
-                        {canManage && (
+                        {isSuperAdmin && (
                           <>
                             <button
                               type="button"

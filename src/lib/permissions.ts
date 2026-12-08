@@ -39,15 +39,15 @@ export const ROLE_DEFINITIONS: readonly RoleDefinition[] = [
     label: "审核管理员",
     badgeCls: "bg-amber-50 text-amber-800 border-amber-200",
     summary: "科目审核把关、改题改难度与组卷验卷",
-    allowedMenus: "题库与出题全套（可改任意题/难度/状态/锁定）、审阅与试做全套（含终审与分歧）、组卷模板、试卷管理（组卷/换题/指派试做）",
-    restrictions: "严禁导出考试星 .docx、严禁全库备份、不可看库存缺口看板与系统后台",
+    allowedMenus: "题库与出题全套（可改任意题/难度/状态/锁定）、审阅与试做全套（含终审与分歧）、组卷模板、试卷与导出（查看详情/组卷/换题/指派试做）",
+    restrictions: "不可导出、归档或删除试卷；不可查看运营与实测看板；不可访问系统后台及全库备份",
   },
   {
     key: "super_admin",
     label: "超级管理员",
     badgeCls: "bg-teal-50 text-teal-800 border-teal-200",
     summary: "核心负责人专属（建议仅开放给 1–2 位负责人）",
-    allowedMenus: "全部功能：唯一拥有导出考试星 .docx、全库备份、库存缺口看板及系统后台（动态字典 / 账号权限 / AI 模型）",
+    allowedMenus: "全部功能：唯一拥有运营与实测看板、试卷导出/归档/删除、系统后台（动态字典 / 账号与角色 / AI 模型设置 / 阈值标准 / 全库备份）",
     restrictions: "无限制",
   },
 ] as const;

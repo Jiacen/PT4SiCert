@@ -12,9 +12,23 @@ const dedupSchema = z.object({
   subject_id: z.number().int().positive().nullable().optional(),
   topic_id: z.number().int().positive().nullable().optional(),
   options_summary: z.string().optional().default(""),
+  options_texts: z.array(z.string()).optional().default([]),
   exclude_question_id: z.number().int().positive().optional(),
   use_ai: z.boolean().optional().default(true),
 });
+
+/** 自动触发 AI 判官的词法阈值（题干或选项任一达到 50% 即建议升级 AI 复核） */
+const AUTO_AI_THRESHOLD = 0.5;
+/** 启用选项路词法召回的最小有效归一化字符数，避免短数字选项误报 */
+const MIN_OPTION_SIG_LEN = 12;
+
+function buildSortedOptionSig(texts: string[]): string {
+  const cleaned = texts
+    .map((t) => t.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, ""))
+    .filter(Boolean)
+    .sort();
+  return cleaned.join("");
+}
 
 export async function POST(req: NextRequest) {
   const auth = await requireApiUser();
@@ -35,18 +49,26 @@ export async function POST(req: NextRequest) {
 
     const d = parsed.data;
     const norm = normalizeStem(d.stem);
-    if (norm.length < 2) {
+    const optionSig = buildSortedOptionSig(d.options_texts);
+    const hasOptionSig = optionSig.length >= MIN_OPTION_SIG_LEN;
+
+    if (norm.length < 2 && !hasOptionSig) {
       return NextResponse.json({
         ai_used: false,
         ai_model: null,
         fallback_reason: null,
+        max_lexical_score: 0,
+        max_option_score: 0,
+        trigger_ai_recommended: false,
         candidates: [],
         blocked_hits: [],
       });
     }
 
-    // Level 1: pg_trgm 词法召回 Top 15（同产品/同考点优先，再兜底全库）
-    const params: unknown[] = [norm];
+    // Level 1: 双路词法召回 Top 15
+    // 路 1：题干 pg_trgm（>= 0.16）；
+    // 路 2：选项排序合并文本 pg_trgm（>= 0.35，专治“题干换表达/改英文但选项相同或乱序相同”）
+    const params: unknown[] = [norm, optionSig, hasOptionSig];
     let excludeClause = "";
     if (d.exclude_question_id) {
       params.push(d.exclude_question_id);
@@ -79,27 +101,55 @@ export async function POST(req: NextRequest) {
       mutex_group_id: string | null;
       mutex_group_name: string | null;
       lexical_score: number;
+      option_score: number;
       options_summary: string;
     }>(
-      `SELECT q.id, q.short_code, q.subject_id, s.name AS subject_name,
-              q.topic_id, t.name AS topic_name, q.question_type, q.difficulty,
-              q.review_status, q.stem, q.mutex_group_id, mg.name AS mutex_group_name,
-              similarity(q.normalized_stem, $1)::float8 AS lexical_score,
-              COALESCE((
-                SELECT string_agg(o.option_label || ':' || left(o.option_text, 30), ' / ' ORDER BY o.sort_order)
-                FROM question_options o WHERE o.question_id = q.id
-              ), '') AS options_summary
-       FROM questions q
-       JOIN subjects s ON s.id = q.subject_id
-       JOIN topics t ON t.id = q.topic_id
-       LEFT JOIN mutex_groups mg ON mg.id = q.mutex_group_id
-       WHERE q.review_status <> 'retired'
-         ${excludeClause}
-         AND (
-           q.normalized_stem = $1
-           OR similarity(q.normalized_stem, $1) >= 0.16
-         )
-       ORDER BY (similarity(q.normalized_stem, $1) + ${subjectBoost} + ${topicBoost}) DESC
+      `WITH base AS (
+         SELECT q.id, q.short_code, q.subject_id, s.name AS subject_name,
+                q.topic_id, t.name AS topic_name, q.question_type, q.difficulty,
+                q.review_status, q.stem, q.mutex_group_id, mg.name AS mutex_group_name,
+                similarity(q.normalized_stem, $1)::float8 AS lexical_score,
+                CASE
+                  WHEN $3::boolean THEN COALESCE((
+                    SELECT similarity(
+                      string_agg(
+                        regexp_replace(lower(o.option_text), '[^a-z0-9\\u4e00-\\u9fa5]+', '', 'g'),
+                        '' ORDER BY regexp_replace(lower(o.option_text), '[^a-z0-9\\u4e00-\\u9fa5]+', '', 'g')
+                      ),
+                      $2
+                    )::float8
+                    FROM question_options o
+                    WHERE o.question_id = q.id AND trim(o.option_text) <> ''
+                    HAVING length(
+                      string_agg(regexp_replace(lower(o.option_text), '[^a-z0-9\\u4e00-\\u9fa5]+', '', 'g'), '')
+                    ) >= ${MIN_OPTION_SIG_LEN}
+                  ), 0)
+                  ELSE 0
+                END AS option_score,
+                (${subjectBoost} + ${topicBoost})::float8 AS boost,
+                COALESCE((
+                  SELECT string_agg(o.option_label || ':' || left(o.option_text, 60), ' / ' ORDER BY o.sort_order)
+                  FROM question_options o WHERE o.question_id = q.id
+                ), '') AS options_summary
+         FROM questions q
+         JOIN subjects s ON s.id = q.subject_id
+         JOIN topics t ON t.id = q.topic_id
+         LEFT JOIN mutex_groups mg ON mg.id = q.mutex_group_id
+         WHERE q.review_status <> 'retired'
+           ${excludeClause}
+           AND (
+             q.normalized_stem = $1
+             OR similarity(q.normalized_stem, $1) >= 0.16
+             OR $3::boolean
+           )
+       )
+       SELECT id, short_code, subject_id, subject_name, topic_id, topic_name,
+              question_type, difficulty, review_status, stem, mutex_group_id,
+              mutex_group_name, lexical_score, option_score, options_summary
+       FROM base
+       WHERE lexical_score >= 0.16
+          OR ($3::boolean AND option_score >= 0.35)
+       ORDER BY (GREATEST(lexical_score, option_score) + boost) DESC
        LIMIT 15`,
       params
     );
@@ -118,8 +168,14 @@ export async function POST(req: NextRequest) {
       mutex_group_id: r.mutex_group_id ? Number(r.mutex_group_id) : null,
       mutex_group_name: r.mutex_group_name,
       lexical_score: Number(r.lexical_score.toFixed(4)),
+      option_score: Number(r.option_score.toFixed(4)),
       options_summary: r.options_summary,
     }));
+
+    const maxLexicalScore = rows.reduce((m, r) => Math.max(m, r.lexical_score), 0);
+    const maxOptionScore = rows.reduce((m, r) => Math.max(m, r.option_score), 0);
+    const triggerAiRecommended =
+      maxLexicalScore >= AUTO_AI_THRESHOLD || maxOptionScore >= AUTO_AI_THRESHOLD;
 
     const blockedHits = await findBlockedMatches(norm, {
       minSimilarity: 0.65,
@@ -131,6 +187,9 @@ export async function POST(req: NextRequest) {
         ai_used: false,
         ai_model: null,
         fallback_reason: d.use_ai ? null : "已选择纯词法查重",
+        max_lexical_score: maxLexicalScore,
+        max_option_score: maxOptionScore,
+        trigger_ai_recommended: triggerAiRecommended,
         candidates: rows.map((r) => ({
           ...r,
           ai_verdict: null as "duplicate" | "variant" | "distinct" | null,
@@ -168,13 +227,19 @@ export async function POST(req: NextRequest) {
           const rb = b.ai_verdict ? verdictRank[b.ai_verdict] : 3;
           if (ra !== rb) return ra - rb;
         }
-        return b.lexical_score - a.lexical_score;
+        return (
+          Math.max(b.lexical_score, b.option_score) -
+          Math.max(a.lexical_score, a.option_score)
+        );
       });
 
     return NextResponse.json({
       ai_used: aiOut.ai_used,
       ai_model: aiOut.ai_model,
       fallback_reason: aiOut.fallback_reason,
+      max_lexical_score: maxLexicalScore,
+      max_option_score: maxOptionScore,
+      trigger_ai_recommended: triggerAiRecommended,
       candidates: enriched,
       blocked_hits: blockedHits,
     });

@@ -14,6 +14,9 @@ import {
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { hasPermission } from "@/lib/permissions";
 
@@ -94,6 +97,8 @@ const STATUS_PILLS: Array<{ key: string; countKey: keyof StatusCounts; label: st
   { key: "retired", countKey: "retired", label: "已停用", activeCls: "bg-slate-700 text-white border-slate-700" },
 ];
 
+type ShortCodeSort = "" | "short_code_asc" | "short_code_desc";
+
 function buildQuestionsUrl(params: {
   q: string;
   subjectId: string;
@@ -103,6 +108,7 @@ function buildQuestionsUrl(params: {
   reviewStatus: string;
   qualitySummary: string;
   hasMedia: boolean;
+  sort: ShortCodeSort;
   page: number;
 }): string {
   const sp = new URLSearchParams();
@@ -114,6 +120,7 @@ function buildQuestionsUrl(params: {
   if (params.reviewStatus) sp.set("review_status", params.reviewStatus);
   if (params.qualitySummary) sp.set("quality_summary", params.qualitySummary);
   if (params.hasMedia) sp.set("has_media", "true");
+  if (params.sort) sp.set("sort", params.sort);
   if (params.page > 1) sp.set("page", String(params.page));
   const qs = sp.toString();
   return qs ? `/questions?${qs}` : "/questions";
@@ -156,6 +163,10 @@ function QuestionsInner() {
     () => searchParams.get("quality_summary") || ""
   );
   const [hasMedia, setHasMedia] = useState(() => searchParams.get("has_media") === "true");
+  const [sort, setSort] = useState<ShortCodeSort>(() => {
+    const s = searchParams.get("sort");
+    return s === "short_code_asc" || s === "short_code_desc" ? s : "";
+  });
 
   const currentListUrl = useMemo(
     () =>
@@ -168,9 +179,10 @@ function QuestionsInner() {
         reviewStatus,
         qualitySummary,
         hasMedia,
+        sort,
         page,
       }),
-    [q, subjectId, topicId, questionType, difficulty, reviewStatus, qualitySummary, hasMedia, page]
+    [q, subjectId, topicId, questionType, difficulty, reviewStatus, qualitySummary, hasMedia, sort, page]
   );
   const fromParam = encodeURIComponent(currentListUrl);
 
@@ -224,6 +236,7 @@ function QuestionsInner() {
     if (reviewStatus) params.set("review_status", reviewStatus);
     if (qualitySummary) params.set("quality_summary", qualitySummary);
     if (hasMedia) params.set("has_media", "true");
+    if (sort) params.set("sort", sort);
 
     try {
       const res = await fetch(`/api/questions?${params.toString()}`, {
@@ -244,7 +257,14 @@ function QuestionsInner() {
         setLoading(false);
       }
     }
-  }, [page, q, subjectId, topicId, questionType, difficulty, reviewStatus, qualitySummary, hasMedia]);
+  }, [page, q, subjectId, topicId, questionType, difficulty, reviewStatus, qualitySummary, hasMedia, sort]);
+
+  function toggleShortCodeSort() {
+    setSort((prev) =>
+      prev === "" ? "short_code_asc" : prev === "short_code_asc" ? "short_code_desc" : ""
+    );
+    setPage(1);
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -607,7 +627,31 @@ function QuestionsInner() {
                   />
                 </th>
               )}
-              <th className="px-3 py-2.5 w-36 font-medium">短编号</th>
+              <th className="px-3 py-2.5 w-36 font-medium">
+                <button
+                  type="button"
+                  onClick={toggleShortCodeSort}
+                  title={
+                    sort === "short_code_asc"
+                      ? "当前：短编号升序（点击切换降序）"
+                      : sort === "short_code_desc"
+                      ? "当前：短编号降序（点击恢复默认排序）"
+                      : "点击按短编号升序排序"
+                  }
+                  className={`inline-flex items-center gap-1 cursor-pointer select-none hover:text-[#007a7c] ${
+                    sort ? "text-[#007a7c] font-semibold" : ""
+                  }`}
+                >
+                  短编号
+                  {sort === "short_code_asc" ? (
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  ) : sort === "short_code_desc" ? (
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </button>
+              </th>
               <th className="px-3 py-2.5 font-medium">题干摘要</th>
               <th className="px-3 py-2.5 w-52 font-medium">产品 / 一级考点</th>
               <th className="px-3 py-2.5 w-24 font-medium">题型 / 难度</th>

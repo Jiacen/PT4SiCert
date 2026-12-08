@@ -10,6 +10,7 @@ import {
   Users,
   BookMarked,
   Sliders,
+  SlidersHorizontal,
   LogOut,
   Shield,
   ClipboardCheck,
@@ -128,6 +129,17 @@ export default function AppShell({ user, children }: AppShellProps) {
 
   const navGroups: Array<{ title: string; items: NavItem[] }> = [
     {
+      title: "",
+      items: [
+        {
+          href: "/dashboard",
+          label: "运营与实测看板",
+          icon: BarChart3,
+          visible: user.is_super_admin || hasPermission(user, "analytics:manage"),
+        },
+      ],
+    },
+    {
       title: "题库与出题",
       items: [
         {
@@ -209,18 +221,6 @@ export default function AppShell({ user, children }: AppShellProps) {
           icon: FileText,
           visible: hasAnyPermission(user, ["paper:manage", "paper:export"]),
         },
-        {
-          href: "/dashboard",
-          label: "运营与实测看板",
-          icon: BarChart3,
-          visible: hasPermission(user, "analytics:manage"),
-        },
-        {
-          href: "/backup",
-          label: "全库备份",
-          icon: Archive,
-          visible: hasPermission(user, "paper:export"),
-        },
       ],
     },
     {
@@ -230,19 +230,31 @@ export default function AppShell({ user, children }: AppShellProps) {
           href: "/admin/dictionaries",
           label: "动态字典",
           icon: BookMarked,
-          visible: hasPermission(user, "dict:manage"),
+          visible: user.is_super_admin && hasPermission(user, "dict:manage"),
         },
         {
           href: "/admin/users",
           label: "账号与角色",
           icon: Users,
-          visible: hasPermission(user, "user:manage"),
+          visible: user.is_super_admin && hasPermission(user, "user:manage"),
         },
         {
           href: "/admin/settings",
           label: "AI 模型设置",
           icon: Sliders,
-          visible: user.is_super_admin || hasPermission(user, "user:manage"),
+          visible: user.is_super_admin,
+        },
+        {
+          href: "/admin/thresholds",
+          label: "阈值标准",
+          icon: SlidersHorizontal,
+          visible: user.is_super_admin,
+        },
+        {
+          href: "/backup",
+          label: "全库备份",
+          icon: Archive,
+          visible: user.is_super_admin,
         },
       ],
     },
@@ -263,11 +275,16 @@ export default function AppShell({ user, children }: AppShellProps) {
         </div>
 
         <nav className="flex-1 py-3 px-2.5 space-y-4 overflow-y-auto">
-          {navGroups.map((group) => (
-            <div key={group.title} className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                {group.title}
-              </div>
+          {navGroups.map((group, gIdx) => (
+            <div
+              key={group.title || `top-${gIdx}`}
+              className={`space-y-0.5 ${!group.title ? "pb-2 border-b border-slate-800/80" : ""}`}
+            >
+              {group.title && (
+                <div className="px-2.5 pb-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                  {group.title}
+                </div>
+              )}
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const active =

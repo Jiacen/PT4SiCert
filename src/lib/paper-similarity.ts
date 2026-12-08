@@ -11,9 +11,9 @@ import { query } from "@/lib/db";
  * 任意两道题满足以下 3 条规则之一（或同属一个手工互斥组 mutex_group_id），
  * 即被判定为「同卷相似/变式题」，默认不安排在同一张试卷内：
  *
- * 1. 规则 1（题干高相似 + 选项有交集）：
+ * 1. 规则 1（题干高相似 + 选项有交集 / 含无配图填空跨题型孪生）：
  *    - 标准化题干 pg_trgm 相似度 >= 0.75，且选项合并文本相似度 >= 0.25；
- *    - 若两题均为无配图的纯文字填空题（无选项），仅需题干相似度 >= 0.75。
+ *    - 若至少一题为填空题（无选项）且两题均无题干配图（覆盖「填空↔填空」与「填空↔单/多选」跨题型改写），仅需题干相似度 >= 0.75。
  * 2. 规则 2（选项极高重合）：
  *    - 两题选项标准化合并文本均 >= 16 字符（避免短数字选项误杀），且选项相似度 >= 0.85。
  * 3. 规则 3（题干 + 选项双中度重合）：
@@ -48,6 +48,7 @@ function classifyPair(
   stemSim: number,
   optSim: number,
   minOptLen: number,
+  hasPlainBlank: boolean,
   bothPlainBlank: boolean,
   sameManualMutex: boolean
 ): SimilarPairHit | null {
@@ -63,14 +64,16 @@ function classifyPair(
   const stemPct = Math.round(stemSim * 100);
   const optPct = Math.round(optSim * 100);
 
-  if (stemSim >= R.STEM_HIGH_MIN && (bothPlainBlank || optSim >= R.STEM_HIGH_OPT_MIN)) {
+  if (stemSim >= R.STEM_HIGH_MIN && (hasPlainBlank || optSim >= R.STEM_HIGH_OPT_MIN)) {
     return {
       rule: "stem_high",
       stem_sim: stemSim,
       opt_sim: optSim,
       reason: bothPlainBlank
         ? `题干高度相似（${stemPct}%）`
-        : `题干高相似（${stemPct}%）且选项重合（${optPct}%）`,
+        : hasPlainBlank
+          ? `跨题型题干高度相似（${stemPct}%）`
+          : `题干高相似（${stemPct}%）且选项重合（${optPct}%）`,
     };
   }
   if (minOptLen >= R.OPT_MIN_LENGTH && optSim >= R.OPT_HIGH_MIN) {
@@ -135,6 +138,8 @@ export async function loadAutoAvoidConflictMap(
            similarity(a.normalized_stem, b.normalized_stem)::float8 AS stem_sim,
            similarity(a.opt_sig, b.opt_sig)::float8 AS opt_sim,
            least(length(a.opt_sig), length(b.opt_sig))::int AS min_opt_len,
+           ((a.question_type = 'blank' OR b.question_type = 'blank')
+            AND cardinality(a.stem_media_ids) = 0 AND cardinality(b.stem_media_ids) = 0) AS has_plain_blank,
            (a.question_type = 'blank' AND b.question_type = 'blank'
             AND cardinality(a.stem_media_ids) = 0 AND cardinality(b.stem_media_ids) = 0) AS both_plain_blank,
            (a.mutex_group_id IS NOT NULL AND a.mutex_group_id = b.mutex_group_id) AS same_mutex
@@ -144,7 +149,7 @@ export async function loadAutoAvoidConflictMap(
        OR (
          similarity(a.normalized_stem, b.normalized_stem) >= $2
          AND (
-           (a.question_type = 'blank' AND b.question_type = 'blank'
+           ((a.question_type = 'blank' OR b.question_type = 'blank')
             AND cardinality(a.stem_media_ids) = 0 AND cardinality(b.stem_media_ids) = 0)
            OR similarity(a.opt_sig, b.opt_sig) >= $3
          )
@@ -176,6 +181,7 @@ export async function loadAutoAvoidConflictMap(
         stem_sim: number;
         opt_sim: number;
         min_opt_len: number;
+        has_plain_blank: boolean;
         both_plain_blank: boolean;
         same_mutex: boolean;
       }>(sql, params)
@@ -185,6 +191,7 @@ export async function loadAutoAvoidConflictMap(
         stem_sim: number;
         opt_sim: number;
         min_opt_len: number;
+        has_plain_blank: boolean;
         both_plain_blank: boolean;
         same_mutex: boolean;
       }>(sql, params);
@@ -197,6 +204,7 @@ export async function loadAutoAvoidConflictMap(
       Number(row.stem_sim),
       Number(row.opt_sim),
       Number(row.min_opt_len),
+      Boolean(row.has_plain_blank),
       Boolean(row.both_plain_blank),
       Boolean(row.same_mutex)
     );

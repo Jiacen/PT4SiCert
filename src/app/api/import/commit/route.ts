@@ -61,12 +61,24 @@ export async function POST(req: NextRequest) {
       const validPairs = new Set(topicPairsRes.rows.map((r) => `${r.subject_id}:${r.id}`));
 
       const createdCodes: string[] = [];
+      const seenBatchNorms = new Map<string, number>();
 
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         if (!validPairs.has(`${it.subject_id}:${it.topic_id}`)) {
           throw Object.assign(new Error(`第 ${i + 1} 题的一级考点不属于所选产品`), { status: 400 });
         }
+
+        const cleanedStemPreview = cleanText(it.stem);
+        const normStemPreview = normalizeStem(cleanedStemPreview);
+        const prevIdx = seenBatchNorms.get(normStemPreview);
+        if (prevIdx !== undefined) {
+          throw Object.assign(
+            new Error(`第 ${i + 1} 题与本批第 ${prevIdx} 题题干完全重复，请取消勾选其中一题后再提交`),
+            { status: 400 }
+          );
+        }
+        seenBatchNorms.set(normStemPreview, i + 1);
 
         const normAns = normalizeAnswer(it.question_type, it.correct_answer);
         const effOpts = it.options

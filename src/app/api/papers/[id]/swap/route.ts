@@ -210,14 +210,7 @@ export async function POST(
            AND a.question_id = $3`,
         [new_question_id, paperId, oldQId, newContentVersion]
       );
-      await client.query(
-        `UPDATE questions SET exposure_count = GREATEST(0, exposure_count - 1) WHERE id = $1`,
-        [oldQId]
-      );
-      await client.query(
-        `UPDATE questions SET exposure_count = exposure_count + 1, last_used_at = now() WHERE id = $1`,
-        [new_question_id]
-      );
+      // 注：仅草稿/试做中的未导出试卷允许换题，题目 exposure_count 统一在首次导出考试星时才 +1
     });
 
     return NextResponse.json({ ok: true });

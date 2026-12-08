@@ -251,6 +251,22 @@ function buildChatCompletionsUrl(baseUrl: string): string {
   return `${trimmed}/v1/chat/completions`;
 }
 
+function formatFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return "网络请求失败";
+  const cause = (err as Error & { cause?: { code?: string; message?: string } }).cause;
+  const code = cause?.code || "";
+  if (code === "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" || code === "SELF_SIGNED_CERT_IN_CHAIN") {
+    return `${code}（本地网络存在企业代理/SSL 中间人证书，如 Zscaler，请配置 NODE_EXTRA_CA_CERTS 或切直连网络）`;
+  }
+  if (code) {
+    return `${err.message}: ${code}`;
+  }
+  if (cause?.message && cause.message !== err.message) {
+    return `${err.message}: ${cause.message}`;
+  }
+  return err.message;
+}
+
 export async function testAiConnectivity(override?: {
   base_url?: string;
   model?: string;
@@ -314,7 +330,7 @@ export async function testAiConnectivity(override?: {
     return {
       ok: false,
       latency_ms: Date.now() - start,
-      error: err instanceof Error ? err.message : "网络请求失败",
+      error: formatFetchError(err),
       used_model: model,
     };
   }
@@ -366,13 +382,13 @@ export async function runSemanticDedupJudge(
     )
     .join("\n");
 
-  const systemPrompt = `你是西门子工业自动化认证题库查重判官。给定「待录入新题」与若干「已有候选旧题」，请逐一判断每道候选旧题与新题的关系：
-- "duplicate"：核心考点与问法基本相同（或仅措辞微调/标点差异），属于重复题，不应重复入库。
-- "variant"：考查同一核心知识点但换了问法、参数、场景或选项组合，适合保留并编入同一「互斥变式组」（同卷最多抽 1 题）。
-- "distinct"：考查不同知识点或仅因共有产品型号/术语导致字面相似。
+  const systemPrompt = `你是西门子工业自动化认证题库查重判官。给定「待录入新题」（含题干与已填选项）与若干「已有候选旧题」（含题干与选项），请**同时综合比对题干与选项**，逐一判断每道候选旧题与新题的关系：
+- "duplicate"：核心考点与考查内容本质相同，属于重复题，不应重复入库。特别注意：即使题干换了措辞、语序，或做了**中英文改写/互译**，只要核心问法与选项实质高度一致，必须判为 "duplicate" 并在理由中点明。
+- "variant"：考查同一核心知识点但换了问法、参数、场景，或**题干相似但选项设置/正误角度实质不同**，适合保留作为变式参考（并在理由中说明差异点）。
+- "distinct"：考查不同知识点，或仅因共有产品型号/通用术语导致字面相似（例如题干句式相近但选项完全无关）。
 
 严格只输出合法 JSON 对象，不要包含 Markdown 代码块或多余解释，格式如下：
-{"results":[{"id":123,"verdict":"duplicate|variant|distinct","reason":"不超过30字的中文理由"}]}`;
+{"results":[{"id":123,"verdict":"duplicate|variant|distinct","reason":"不超过35字的中文理由"}]}`;
 
   const userPrompt = `【待录入新题】\n题干：${targetStem}\n${targetOptionsSummary ? `选项：${targetOptionsSummary}\n` : ""}\n【已有候选旧题】\n${candidateBlock}`;
 
@@ -443,7 +459,7 @@ export async function runSemanticDedupJudge(
     return {
       ai_used: false,
       ai_model: cfg.model,
-      fallback_reason: `AI 调用异常（${err instanceof Error ? err.message : "unknown"}），已自动降级为纯词法查重`,
+      fallback_reason: `AI 调用异常（${formatFetchError(err)}），已自动降级为纯词法查重`,
       judgments,
     };
   }

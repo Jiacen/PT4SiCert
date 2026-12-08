@@ -46,9 +46,10 @@ export async function PUT(
              target_easy = $8, target_medium = $9, target_hard = $10,
              score_single = $11, score_multiple = $12, score_blank = $13, pass_score = $14,
              prefer_good_quality = $15, avoid_recent_papers = $16, export_as_indefinite = $17,
-             tags = $18::text[],
+             kaas_easy_mode = $18,
+             tags = $19::text[],
              updated_at = now()
-         WHERE id = $19`,
+         WHERE id = $20`,
         [
           d.code,
           d.name,
@@ -67,6 +68,7 @@ export async function PUT(
           d.prefer_good_quality,
           d.avoid_recent_papers,
           d.export_as_indefinite,
+          d.kaas_easy_mode,
           d.tags,
           bpId,
         ]

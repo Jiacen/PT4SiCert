@@ -40,9 +40,33 @@ interface PreviewItem {
     short_code: string;
     stem: string;
     lexical_score: number;
-    ai_verdict: string | null;
+    option_score?: number;
+    match_source?: "stem" | "option" | "topic_fallback";
+    ai_verdict: "duplicate" | "variant" | "distinct" | null;
     ai_reason: string;
   }>;
+  batch_dup_hits?: Array<{
+    row_index: number;
+    stem: string;
+    stem_sim: number;
+    option_sim: number;
+  }>;
+  dedup_level?: "clean" | "variant" | "duplicate";
+  auto_uncheck_reason?: string;
+}
+
+interface PreviewSummary {
+  clean_count: number;
+  variant_count: number;
+  duplicate_count: number;
+  invalid_count: number;
+  ai_summary?: {
+    enabled: boolean;
+    called_count: number;
+    succeeded_count: number;
+    model: string | null;
+    fallback_reason: string | null;
+  };
 }
 
 export default function BulkImportPage() {
@@ -63,6 +87,8 @@ export default function BulkImportPage() {
   const [committing, setCommitting] = useState(false);
   const [items, setItems] = useState<PreviewItem[]>([]);
   const [checkedRows, setCheckedRows] = useState<number[]>([]);
+  const [previewSummary, setPreviewSummary] = useState<PreviewSummary | null>(null);
+  const [previewFilter, setPreviewFilter] = useState<"all" | "flagged" | "clean">("all");
   const [error, setError] = useState("");
   const [committedResult, setCommittedResult] = useState<{
     imported_count: number;
@@ -103,7 +129,20 @@ export default function BulkImportPage() {
       if (!res.ok) throw new Error(data.error || "解析失败");
       const list = (data.items || []) as PreviewItem[];
       setItems(list);
-      setCheckedRows(list.filter((x) => x.errors.length === 0).map((x) => x.row_index));
+      setPreviewSummary({
+        clean_count: Number(data.clean_count || 0),
+        variant_count: Number(data.variant_count || 0),
+        duplicate_count: Number(data.duplicate_count || 0),
+        invalid_count: Number(data.invalid_count || 0),
+        ai_summary: data.ai_summary,
+      });
+      setPreviewFilter("all");
+      // 默认勾选校验通过且非高风险重复的题目；高风险重复行自动取消勾选防误导
+      setCheckedRows(
+        list
+          .filter((x) => x.errors.length === 0 && x.dedup_level !== "duplicate")
+          .map((x) => x.row_index)
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "解析失败");
     } finally {
@@ -167,6 +206,7 @@ export default function BulkImportPage() {
       setCommittedResult(data);
       setItems([]);
       setCheckedRows([]);
+      setPreviewSummary(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "入库失败");
     } finally {
@@ -277,7 +317,7 @@ export default function BulkImportPage() {
               checked={useAiDedup}
               onChange={(e) => setUseAiDedup(e.target.checked)}
             />
-            解析时自动执行双引擎查重（pg_trgm + AI 语义判官）
+            解析时开启 AI 语义查重
           </label>
 
           <label className="inline-flex items-center gap-2 px-4 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-sm font-medium cursor-pointer">
@@ -326,41 +366,146 @@ export default function BulkImportPage() {
       {/* Step 3: 预览确认表 */}
       {items.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-sm font-semibold text-slate-900">
-              解析预览：共 {items.length} 题（已勾选 {checkedRows.length} 题准备入库）
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-slate-900">
+                  解析预览：共 {items.length} 题（已勾选 {checkedRows.length} 题准备入库）
+                </div>
+                {previewSummary && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                      干净新题 {previewSummary.clean_count}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                      相似变式 {previewSummary.variant_count}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-800 font-medium">
+                      高风险重复（已自动取消勾选）{previewSummary.duplicate_count}
+                    </span>
+                    {previewSummary.invalid_count > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-red-100 border border-red-300 text-red-800">
+                        校验未通过 {previewSummary.invalid_count}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 text-xs">
+                {canApproveDirectly && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={targetStatus === "approved"}
+                      onChange={(e) => setTargetStatus(e.target.checked ? "approved" : "pending")}
+                    />
+                    作为「已审核」直接入库
+                  </label>
+                )}
+                <button
+                  type="button"
+                  disabled={committing || checkedRows.length === 0}
+                  onClick={handleCommit}
+                  className="px-4 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  {committing ? "正在写入题库..." : `确认入库 (${checkedRows.length} 题)`}
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3 text-xs">
-              {canApproveDirectly && (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={targetStatus === "approved"}
-                    onChange={(e) => setTargetStatus(e.target.checked ? "approved" : "pending")}
-                  />
-                  作为「已审核」直接入库
-                </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 text-xs">
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    ["all", `全部 (${items.length})`],
+                    [
+                      "flagged",
+                      `仅看重复/变式/异常 (${
+                        items.filter(
+                          (x) =>
+                            x.errors.length > 0 ||
+                            x.dedup_level === "duplicate" ||
+                            x.dedup_level === "variant"
+                        ).length
+                      })`,
+                    ],
+                    [
+                      "clean",
+                      `仅看干净新题 (${
+                        items.filter((x) => x.errors.length === 0 && x.dedup_level === "clean")
+                          .length
+                      })`,
+                    ],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setPreviewFilter(key)}
+                    className={`px-2.5 py-1 rounded border cursor-pointer ${
+                      previewFilter === key
+                        ? "border-[#007a7c] bg-[#007a7c] text-white font-medium"
+                        : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {previewSummary?.ai_summary && (
+                <div className="text-[11px] text-slate-500">
+                  {!previewSummary.ai_summary.enabled ? (
+                    <span>当前为纯词法查重模式（未勾选 AI）</span>
+                  ) : previewSummary.ai_summary.succeeded_count > 0 ? (
+                    <span className="text-emerald-700 font-medium">
+                      ✓ AI 语义判官已核查 {previewSummary.ai_summary.succeeded_count} 题
+                      {previewSummary.ai_summary.model ? `（${previewSummary.ai_summary.model}）` : ""}
+                    </span>
+                  ) : previewSummary.ai_summary.fallback_reason ? (
+                    <span className="text-amber-700">
+                      {previewSummary.ai_summary.fallback_reason}
+                    </span>
+                  ) : (
+                    <span>已完成查重</span>
+                  )}
+                </div>
               )}
-              <button
-                type="button"
-                disabled={committing || checkedRows.length === 0}
-                onClick={handleCommit}
-                className="px-4 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white font-medium disabled:opacity-50 cursor-pointer"
-              >
-                {committing ? "正在写入题库..." : `确认入库 (${checkedRows.length} 题)`}
-              </button>
             </div>
           </div>
 
           <div className="divide-y divide-slate-100">
-            {items.map((it) => {
+            {items
+              .filter((it) => {
+                if (previewFilter === "clean") {
+                  return it.errors.length === 0 && it.dedup_level === "clean";
+                }
+                if (previewFilter === "flagged") {
+                  return (
+                    it.errors.length > 0 ||
+                    it.dedup_level === "duplicate" ||
+                    it.dedup_level === "variant"
+                  );
+                }
+                return true;
+              })
+              .map((it) => {
               const rowTopics = topics.filter((t) => t.subject_id === it.subject_id);
               const checked = checkedRows.includes(it.row_index);
+              const batchHits = it.batch_dup_hits || [];
               return (
                 <div
                   key={it.row_index}
-                  className={`p-4 space-y-2 text-xs ${it.errors.length > 0 ? "bg-red-50/40" : ""}`}
+                  className={`p-4 space-y-2 text-xs ${
+                    it.errors.length > 0
+                      ? "bg-red-50/40"
+                      : it.dedup_level === "duplicate"
+                      ? "bg-rose-50/50"
+                      : it.dedup_level === "variant"
+                      ? "bg-amber-50/30"
+                      : ""
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     <input
@@ -378,6 +523,21 @@ export default function BulkImportPage() {
                     <div className="flex-1 space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-semibold text-slate-500">#{it.row_index}</span>
+                        {it.errors.length === 0 && it.dedup_level === "duplicate" && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 font-medium">
+                            高风险重复（已自动取消勾选）
+                          </span>
+                        )}
+                        {it.errors.length === 0 && it.dedup_level === "variant" && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 font-medium">
+                            相似变式
+                          </span>
+                        )}
+                        {it.errors.length === 0 && it.dedup_level === "clean" && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">
+                            干净新题
+                          </span>
+                        )}
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
                           {it.question_type === "single"
                             ? "单选"
@@ -461,19 +621,91 @@ export default function BulkImportPage() {
                         </div>
                       )}
 
-                      {it.dedup_hits.length > 0 && (
-                        <div className="rounded border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 space-y-0.5 text-amber-900">
+                      {it.auto_uncheck_reason && it.errors.length === 0 && (
+                        <div className="text-rose-800 font-medium">
+                          ⚠ 自动取消勾选原因：{it.auto_uncheck_reason}（核对后若确需保留，可手动勾选）
+                        </div>
+                      )}
+
+                      {batchHits.length > 0 && (
+                        <div className="rounded border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 space-y-0.5 text-rose-900">
                           <div className="font-semibold">
-                            ⚠ 查重预警（发现 {it.dedup_hits.length} 道相似历史题）：
+                            ⚠ 批内重复预警（与本文件内前序题目相似）：
                           </div>
-                          {it.dedup_hits.slice(0, 2).map((h) => (
-                            <div key={h.id}>
-                              • <span className="font-mono font-semibold">{h.short_code}</span>（词法{" "}
-                              {Math.round(h.lexical_score * 100)}%
-                              {h.ai_verdict ? ` · AI:${h.ai_verdict}` : ""}）：{h.stem.slice(0, 60)}
-                              {h.ai_reason ? ` — ${h.ai_reason}` : ""}
+                          {batchHits.slice(0, 2).map((bh) => (
+                            <div key={bh.row_index}>
+                              • 与本批 <span className="font-mono font-semibold">#{bh.row_index}</span> 相似（题干{" "}
+                              {Math.round(bh.stem_sim * 100)}%
+                              {bh.option_sim >= 0.4 ? ` · 选项 ${Math.round(bh.option_sim * 100)}%` : ""}
+                              ）：{bh.stem.slice(0, 60)}
                             </div>
                           ))}
+                        </div>
+                      )}
+
+                      {it.dedup_hits.length > 0 && (
+                        <div
+                          className={`rounded border px-2.5 py-1.5 space-y-1 ${
+                            it.dedup_level === "duplicate"
+                              ? "border-rose-200 bg-rose-50/70 text-rose-950"
+                              : "border-amber-200 bg-amber-50/80 text-amber-900"
+                          }`}
+                        >
+                          <div className="font-semibold">
+                            ⚠ 现库查重预警（命中 {it.dedup_hits.length} 道相似历史题）：
+                          </div>
+                          {it.dedup_hits.slice(0, 3).map((h) => {
+                            const verdictText =
+                              h.ai_verdict === "duplicate"
+                                ? "高度重复"
+                                : h.ai_verdict === "variant"
+                                ? "相似参考"
+                                : h.ai_verdict === "distinct"
+                                ? "考点不同"
+                                : null;
+                            return (
+                              <div key={h.id} className="leading-snug">
+                                •{" "}
+                                <a
+                                  href={`/questions/${h.id}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-mono font-semibold text-[#007a7c] hover:underline"
+                                >
+                                  {h.short_code}
+                                </a>
+                                {" "}
+                                {h.match_source === "topic_fallback" ? (
+                                  <span className="text-[11px] text-slate-600">（跨语言同考点比对</span>
+                                ) : (
+                                  <span className="text-[11px] text-slate-600">
+                                    （题干 {Math.round(h.lexical_score * 100)}%
+                                    {(h.option_score ?? 0) >= 0.25
+                                      ? ` · 选项 ${Math.round((h.option_score ?? 0) * 100)}%`
+                                      : ""}
+                                  </span>
+                                )}
+                                {verdictText ? (
+                                  <span
+                                    className={`ml-1 font-medium ${
+                                      h.ai_verdict === "duplicate"
+                                        ? "text-rose-700"
+                                        : h.ai_verdict === "variant"
+                                        ? "text-amber-800"
+                                        : "text-slate-500"
+                                    }`}
+                                  >
+                                    · AI:{verdictText}
+                                  </span>
+                                ) : null}
+                                <span className="text-[11px] text-slate-600">）</span>：
+                                {h.stem.slice(0, 65)}
+                                {h.ai_reason ? (
+                                  <span className="text-slate-600"> — {h.ai_reason}</span>
+                                ) : null}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>

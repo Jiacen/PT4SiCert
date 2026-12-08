@@ -240,6 +240,11 @@ export async function PATCH(
     sets.push(`export_as_indefinite = $${vals.length}`);
   }
   if (d.status !== undefined) {
+    if (d.status === "archived" || d.status === "restore") {
+      if (!auth.user.is_super_admin) {
+        return NextResponse.json({ error: "仅超级管理员可归档或恢复试卷" }, { status: 403 });
+      }
+    }
     if (d.status === "restore") {
       sets.push(
         `status = CASE WHEN exported_at IS NOT NULL THEN 'exported' WHEN locked_at IS NOT NULL THEN 'locked' ELSE 'draft' END`
@@ -262,6 +267,9 @@ export async function DELETE(
 ) {
   const auth = await requireApiPermission("paper:manage");
   if (auth.error) return auth.error;
+  if (!auth.user.is_super_admin) {
+    return NextResponse.json({ error: "仅超级管理员可删除试卷" }, { status: 403 });
+  }
 
   const { id } = await context.params;
   const paperId = Number(id);
@@ -271,18 +279,19 @@ export async function DELETE(
 
   try {
     await withTransaction(async (client) => {
-      const pRes = await client.query<{ status: string }>(
-        `SELECT status FROM exam_papers WHERE id = $1 FOR UPDATE`,
+      const pRes = await client.query<{ status: string; exported_at: string | null }>(
+        `SELECT status, exported_at FROM exam_papers WHERE id = $1 FOR UPDATE`,
         [paperId]
       );
       if (pRes.rows.length === 0) throw Object.assign(new Error("试卷不存在"), { status: 404 });
+      const wasExported = pRes.rows[0].exported_at !== null;
       const items = await client.query<{ question_id: string }>(
         `SELECT question_id FROM exam_paper_items WHERE paper_id = $1`,
         [paperId]
       );
       const qIds = items.rows.map((r) => Number(r.question_id));
       await client.query(`DELETE FROM exam_papers WHERE id = $1`, [paperId]);
-      if (qIds.length > 0) {
+      if (wasExported && qIds.length > 0) {
         await client.query(
           `UPDATE questions SET exposure_count = GREATEST(0, exposure_count - 1) WHERE id = ANY($1::bigint[])`,
           [qIds]

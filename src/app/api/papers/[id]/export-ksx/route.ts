@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 import { requireApiPermission } from "@/lib/auth";
 import { resolveSafeMediaPath } from "@/lib/media";
 import { buildKaoshixingDocx, KsxImageInput, KsxQuestionInput } from "@/lib/ksx-docx";
@@ -128,14 +128,33 @@ export async function GET(
     exportAsIndefinite: paper.export_as_indefinite,
   });
 
-  await query(
-    `UPDATE exam_papers
-     SET status = CASE WHEN status = 'archived' THEN 'archived' ELSE 'exported' END,
-         exported_at = now(),
-         updated_at = now()
-     WHERE id = $1`,
-    [paperId]
-  );
+  await withTransaction(async (client) => {
+    const lockRes = await client.query<{ exported_at: string | null }>(
+      `SELECT exported_at FROM exam_papers WHERE id = $1 FOR UPDATE`,
+      [paperId]
+    );
+    const isFirstExport = lockRes.rows.length > 0 && lockRes.rows[0].exported_at === null;
+
+    await client.query(
+      `UPDATE exam_papers
+       SET status = CASE WHEN status = 'archived' THEN 'archived' ELSE 'exported' END,
+           exported_at = COALESCE(exported_at, now()),
+           updated_at = now()
+       WHERE id = $1`,
+      [paperId]
+    );
+
+    if (isFirstExport && itemsRes.rows.length > 0) {
+      const qIds = Array.from(new Set(itemsRes.rows.map((r) => Number(r.question_id))));
+      await client.query(
+        `UPDATE questions
+         SET exposure_count = exposure_count + 1,
+             last_used_at = now()
+         WHERE id = ANY($1::bigint[])`,
+        [qIds]
+      );
+    }
+  });
 
   const safeTitle = paper.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
   const fileName = `${paper.paper_code}_${safeTitle}_考试星导入.docx`;

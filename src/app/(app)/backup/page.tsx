@@ -1,10 +1,30 @@
 "use client";
 
-import { useState } from "react";
-import { Archive, Download, FileSpreadsheet, FileText, Image as ImageIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Archive, Download, FileSpreadsheet, FileText, Image as ImageIcon, ShieldAlert } from "lucide-react";
 
 export default function BackupPage() {
   const [downloading, setDownloading] = useState(false);
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    fetch("/api/auth/me")
+      .then((r) => r.json())
+      .then((d) => setAllowed(Boolean(d?.user?.is_super_admin)))
+      .catch(() => setAllowed(false));
+  }, []);
+
+  if (allowed === false) {
+    return (
+      <div className="max-w-xl rounded-lg border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800 flex items-start gap-3">
+        <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5 text-rose-600" />
+        <div>
+          <div className="font-semibold">无权访问此页面</div>
+          <p className="text-xs text-rose-700 mt-1">「全库备份」仅限超级管理员操作。</p>
+        </div>
+      </div>
+    );
+  }
 
   async function handleDownload() {
     setDownloading(true);
@@ -63,7 +83,7 @@ export default function BackupPage() {
         <div className="flex items-center justify-between pt-3 border-t border-slate-100">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
             <Archive className="w-4 h-4 text-slate-400" />
-            仅具 `paper:export` 权限的管理员可下载全库备份。
+            仅限超级管理员下载全库备份。
           </div>
           <button
             onClick={handleDownload}

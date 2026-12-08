@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
-import { hasPermission } from "@/lib/permissions";
+import { getUserRole } from "@/lib/permissions";
 import {
   AI_PROVIDER_PRESETS,
   getEffectiveAiConfig,
@@ -22,10 +22,10 @@ const saveSchema = z.object({
 async function requireSettingsAdmin() {
   const auth = await requireApiUser();
   if (auth.error) return auth;
-  if (!auth.user.is_super_admin && !hasPermission(auth.user, "user:manage")) {
+  if (getUserRole(auth.user) !== "super_admin") {
     return {
       user: null,
-      error: NextResponse.json({ error: "仅超级管理员或账号管理员可配置 AI 模型" }, { status: 403 }),
+      error: NextResponse.json({ error: "仅超级管理员可配置 AI 模型" }, { status: 403 }),
     };
   }
   return auth;

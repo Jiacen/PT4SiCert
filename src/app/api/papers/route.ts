@@ -60,7 +60,10 @@ const generateSchema = z.object({
   avoid_paper_ids: z.array(z.number().int().positive()).optional().default([]),
   export_as_indefinite: z.boolean().optional(),
   avoid_similar_in_paper: z.boolean().optional().default(true),
+  kaas_easy_mode: z.boolean().optional(),
 });
+
+const KAAS_LEGACY_EXPOSURE_THRESHOLD = 10;
 
 interface PoolQuestion {
   id: number;
@@ -70,7 +73,12 @@ interface PoolQuestion {
   difficulty: "easy" | "medium" | "hard";
   quality_summary: "good" | "neutral" | "bad";
   exposure_count: number;
+  is_kaas_legacy: boolean;
   mutex_group_id: number | null;
+}
+
+function isLegacyQuestion(q: PoolQuestion): boolean {
+  return q.is_kaas_legacy || q.exposure_count >= KAAS_LEGACY_EXPOSURE_THRESHOLD;
 }
 
 export async function POST(req: NextRequest) {
@@ -94,6 +102,7 @@ export async function POST(req: NextRequest) {
         id: string;
         code: string;
         name: string;
+        tags: string[];
         target_single: number;
         target_multiple: number;
         target_blank: number;
@@ -107,19 +116,28 @@ export async function POST(req: NextRequest) {
         prefer_good_quality: boolean;
         avoid_recent_papers: number;
         export_as_indefinite: boolean;
+        kaas_easy_mode: boolean;
+        is_archived: boolean;
       }>(
-        `SELECT id, code, name, target_single, target_multiple, target_blank,
+        `SELECT id, code, name, tags, target_single, target_multiple, target_blank,
                 target_easy, target_medium, target_hard,
                 score_single, score_multiple, score_blank, pass_score,
-                prefer_good_quality, avoid_recent_papers, export_as_indefinite
+                prefer_good_quality, avoid_recent_papers, export_as_indefinite,
+                kaas_easy_mode, is_archived
          FROM exam_blueprints
          WHERE id = $1 AND is_active = true`,
         [d.blueprint_id]
       );
       if (bpRes.rows.length === 0) {
-        throw Object.assign(new Error("蓝图不存在或已停用"), { status: 404 });
+        throw Object.assign(new Error("组卷模板不存在或已停用"), { status: 404 });
       }
       const bp = bpRes.rows[0];
+      if (bp.is_archived) {
+        throw Object.assign(
+          new Error("该组卷模板已归档，请先在「组卷模板 → 已归档」恢复后再组卷"),
+          { status: 400 }
+        );
+      }
 
       const rulesRes = await client.query<{
         id: string;
@@ -169,8 +187,13 @@ export async function POST(req: NextRequest) {
         for (const r of usedRes.rows) avoidedQIds.add(Number(r.question_id));
       }
 
-      // 2. Load approved candidate pool for involved subjects
+      // 2. Load approved candidate pool for involved subjects & enabled question types
       const subjectIds = Array.from(new Set(rulesRes.rows.map((r) => Number(r.subject_id))));
+      const allowedTypes: Array<"single" | "multiple" | "blank"> = [];
+      if (bp.target_single > 0) allowedTypes.push("single");
+      if (bp.target_multiple > 0) allowedTypes.push("multiple");
+      if (bp.target_blank > 0) allowedTypes.push("blank");
+
       const poolRes = await client.query<{
         id: string;
         subject_id: string;
@@ -179,14 +202,16 @@ export async function POST(req: NextRequest) {
         difficulty: "easy" | "medium" | "hard";
         quality_summary: "good" | "neutral" | "bad";
         exposure_count: number;
+        is_kaas_legacy: boolean;
         mutex_group_id: string | null;
       }>(
         `SELECT id, subject_id, topic_id, question_type, difficulty,
-                quality_summary, exposure_count, mutex_group_id
+                quality_summary, exposure_count, is_kaas_legacy, mutex_group_id
          FROM questions
          WHERE review_status = 'approved'
-           AND subject_id = ANY($1::bigint[])`,
-        [subjectIds]
+           AND subject_id = ANY($1::bigint[])
+           AND question_type = ANY($2::text[])`,
+        [subjectIds, allowedTypes]
       );
 
       const allPool: PoolQuestion[] = poolRes.rows.map((r) => ({
@@ -197,8 +222,14 @@ export async function POST(req: NextRequest) {
         difficulty: r.difficulty,
         quality_summary: r.quality_summary,
         exposure_count: r.exposure_count,
+        is_kaas_legacy: Boolean(r.is_kaas_legacy),
         mutex_group_id: r.mutex_group_id ? Number(r.mutex_group_id) : null,
       }));
+
+      const isKaasBlueprint = (bp.tags || []).some((t) => t.trim().toUpperCase() === "KAAS");
+      const kaasEasyMode = isKaasBlueprint
+        ? (d.kaas_easy_mode ?? Boolean(bp.kaas_easy_mode))
+        : false;
 
       const usedQIds = new Set<number>();
       const usedMutexGroups = new Set<number>();
@@ -246,6 +277,10 @@ export async function POST(req: NextRequest) {
           tSet,
           need,
           availTotal: matchingPool.length,
+          availLegacy: matchingPool.filter(isLegacyQuestion).length,
+          availNew: matchingPool.filter((q) => !isLegacyQuestion(q)).length,
+          legacyLeft: 0,
+          newLeft: need,
           availByType,
           plan: {
             single: rule.single_count,
@@ -254,6 +289,39 @@ export async function POST(req: NextRequest) {
           },
         };
       });
+
+      // KAAS 简单模式：在各考点行之间统筹规划 50% 经典老题 / 50% 新题目标（受各行实际老/新题上限约束）
+      const totalPaperNeed = ruleMeta.reduce((acc, rm) => acc + rm.need, 0);
+      const targetLegacyTotal = kaasEasyMode ? Math.round(totalPaperNeed * 0.5) : 0;
+      const targetNewTotal = totalPaperNeed - targetLegacyTotal;
+      if (kaasEasyMode) {
+        for (const rm of ruleMeta) {
+          const minLeg = Math.max(0, rm.need - rm.availNew);
+          const capLeg = Math.min(rm.need, rm.availLegacy);
+          rm.legacyLeft = Math.min(capLeg, Math.max(minLeg, Math.round(rm.need * 0.5)));
+          rm.newLeft = rm.need - rm.legacyLeft;
+        }
+        let sumLeg = ruleMeta.reduce((acc, rm) => acc + rm.legacyLeft, 0);
+        let guard = totalPaperNeed + 10;
+        while (sumLeg < targetLegacyTotal && guard-- > 0) {
+          const cand = ruleMeta
+            .filter((rm) => rm.legacyLeft < Math.min(rm.need, rm.availLegacy))
+            .sort((a, b) => a.legacyLeft / Math.max(1, a.need) - b.legacyLeft / Math.max(1, b.need))[0];
+          if (!cand) break;
+          cand.legacyLeft++;
+          cand.newLeft--;
+          sumLeg++;
+        }
+        while (sumLeg > targetLegacyTotal && guard-- > 0) {
+          const cand = ruleMeta
+            .filter((rm) => rm.legacyLeft > Math.max(0, rm.need - rm.availNew))
+            .sort((a, b) => b.legacyLeft / Math.max(1, b.need) - a.legacyLeft / Math.max(1, a.need))[0];
+          if (!cand) break;
+          cand.legacyLeft--;
+          cand.newLeft++;
+          sumLeg--;
+        }
+      }
 
       // 在各考点之间弹性平衡题型计划，使得每个考点 plan[qt] <= availByType[qt] 且行和/列和严格不变
       let balanceGuard = 200;
@@ -309,13 +377,41 @@ export async function POST(req: NextRequest) {
         (a, b) => a.availTotal / Math.max(1, a.need) - b.availTotal / Math.max(1, b.need)
       );
 
-      for (const rm of drawOrder) {
+      let paperLegacyRemaining = targetLegacyTotal;
+
+      for (let orderIdx = 0; orderIdx < drawOrder.length; orderIdx++) {
+        const rm = drawOrder[orderIdx];
         const { rule, sid, tSet, idx: rIdx } = rm;
+
+        // 跨行动态结转补偿：若前面考点行因题型/难度/相似避撞导致实际老题偏离计划，在当前行可用余量内自动补平
+        if (kaasEasyMode) {
+          const sumPlannedRem = drawOrder
+            .slice(orderIdx)
+            .reduce((acc, item) => acc + item.legacyLeft, 0);
+          const diff = paperLegacyRemaining - sumPlannedRem;
+          if (diff > 0) {
+            const addable = Math.min(diff, Math.min(rm.need, rm.availLegacy) - rm.legacyLeft);
+            if (addable > 0) {
+              rm.legacyLeft += addable;
+              rm.newLeft -= addable;
+            }
+          } else if (diff < 0) {
+            const minLeg = Math.max(0, rm.need - rm.availNew);
+            const reducible = Math.min(-diff, rm.legacyLeft - minLeg);
+            if (reducible > 0) {
+              rm.legacyLeft -= reducible;
+              rm.newLeft += reducible;
+            }
+          }
+        }
+
         const topicPickedCount = new Map<number, number>();
 
-        const scoreQuestion = (q: PoolQuestion): number => {
-          let s = q.exposure_count * 3 + Math.random();
-          if (avoidedQIds.has(q.id)) s += 1000;
+        const scoreQuestion = (q: PoolQuestion, ignoreRecentAvoid = false): number => {
+          let s = ignoreRecentAvoid
+            ? q.exposure_count * 1 + Math.random() * 4
+            : q.exposure_count * 3 + Math.random();
+          if (!ignoreRecentAvoid && avoidedQIds.has(q.id)) s += 1000;
           if (bp.prefer_good_quality && q.quality_summary === "good") s -= 20;
           if (q.quality_summary === "bad") s += 30;
           if (rule.balance_across_topics) {
@@ -383,15 +479,47 @@ export async function POST(req: NextRequest) {
               diffFallbackCount++;
             }
 
-            matching.sort((a, b) => {
-              const qa = paperDiffQuota[a.difficulty];
-              const qb = paperDiffQuota[b.difficulty];
-              if ((qa > 0) !== (qb > 0)) return qa > 0 ? -1 : 1;
-              return scoreQuestion(a) - scoreQuestion(b);
-            });
+            let poolToRank = matching;
+            let ignoreRecentAvoid = false;
+            if (kaasEasyMode) {
+              const remRow = rm.legacyLeft + rm.newLeft;
+              const wantLegacy =
+                rm.legacyLeft > 0 && (rm.newLeft <= 0 || rm.legacyLeft / Math.max(1, remRow) >= 0.5);
+              if (wantLegacy) {
+                const legacyMatching = matching.filter(isLegacyQuestion);
+                if (legacyMatching.length > 0) {
+                  poolToRank = legacyMatching;
+                  ignoreRecentAvoid = true;
+                }
+              } else {
+                const newMatching = matching.filter((q) => !isLegacyQuestion(q));
+                if (newMatching.length > 0) {
+                  poolToRank = newMatching;
+                }
+              }
+            }
 
-            const chosen = matching[0];
+            const ranked = poolToRank
+              .map((q) => ({ q, score: scoreQuestion(q, ignoreRecentAvoid) }))
+              .sort((a, b) => {
+                const qa = paperDiffQuota[a.q.difficulty];
+                const qb = paperDiffQuota[b.q.difficulty];
+                if ((qa > 0) !== (qb > 0)) return qa > 0 ? -1 : 1;
+                return a.score - b.score;
+              });
+
+            const chosen = ranked[0].q;
             usedQIds.add(chosen.id);
+            if (kaasEasyMode) {
+              if (isLegacyQuestion(chosen)) {
+                paperLegacyRemaining = Math.max(0, paperLegacyRemaining - 1);
+                if (rm.legacyLeft > 0) rm.legacyLeft--;
+                else if (rm.newLeft > 0) rm.newLeft--;
+              } else {
+                if (rm.newLeft > 0) rm.newLeft--;
+                else if (rm.legacyLeft > 0) rm.legacyLeft--;
+              }
+            }
             if (chosen.mutex_group_id !== null) usedMutexGroups.add(chosen.mutex_group_id);
             const simNeighbors = conflictMap.get(chosen.id);
             if (simNeighbors) {
@@ -458,11 +586,41 @@ export async function POST(req: NextRequest) {
       const seq = Number(maxRes.rows[0].cnt) + 1;
       const paperCode = `${prefix}${String(seq).padStart(3, "0")}`;
 
+      const actualLegacyCount = kaasEasyMode
+        ? picked.filter((p) => isLegacyQuestion(p.question)).length
+        : 0;
+      const actualNewCount = kaasEasyMode ? picked.length - actualLegacyCount : 0;
+      if (kaasEasyMode) {
+        if (actualNewCount < targetNewTotal) {
+          warnings.push(
+            `KAAS 简单模式：新题库存不足（目标新题 ${targetNewTotal} 题，实抽 ${actualNewCount} 题），其余 ${
+              targetNewTotal - actualNewCount
+            } 题已由低曝光避重老题自动补足`
+          );
+        } else if (actualLegacyCount < targetLegacyTotal) {
+          warnings.push(
+            `KAAS 简单模式：经典老题库存不足（目标老题 ${targetLegacyTotal} 题，实抽 ${actualLegacyCount} 题），其余 ${
+              targetLegacyTotal - actualLegacyCount
+            } 题已由新题自动补足`
+          );
+        }
+      }
+
       const exportIndef = d.export_as_indefinite ?? bp.export_as_indefinite;
       const snapshot = {
         blueprint_code: bp.code,
         blueprint_name: bp.name,
         avoid_similar_in_paper: avoidSimilar,
+        kaas_easy_mode: kaasEasyMode,
+        kaas_easy_summary: kaasEasyMode
+          ? {
+              target_legacy: targetLegacyTotal,
+              target_new: targetNewTotal,
+              actual_legacy: actualLegacyCount,
+              actual_new: actualNewCount,
+              exposure_threshold: KAAS_LEGACY_EXPOSURE_THRESHOLD,
+            }
+          : null,
         rules: rulesRes.rows.map((r) => ({
           sort_order: r.sort_order,
           display_label: r.display_label,
@@ -532,15 +690,8 @@ export async function POST(req: NextRequest) {
         vals
       );
 
-      // Update exposure_count & last_used_at
-      const pickedIds = picked.map((p) => p.question.id);
-      await client.query(
-        `UPDATE questions
-         SET exposure_count = exposure_count + 1,
-             last_used_at = now()
-         WHERE id = ANY($1::bigint[])`,
-        [pickedIds]
-      );
+      // 注：题目真实使用次数（exposure_count）仅在试卷首次「导出考试星 .docx」时 +1；
+      // 草稿/试做阶段不提前累加，但「避开近 N 期」仍实时查询 exam_paper_items，连组备选卷互不冲突。
 
       return {
         id: paperId,

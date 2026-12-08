@@ -42,6 +42,12 @@ interface BlueprintGap {
   code: string;
   name: string;
   total_questions: number;
+  target_single?: number;
+  target_multiple?: number;
+  target_blank?: number;
+  target_easy?: number;
+  target_medium?: number;
+  target_hard?: number;
   critical_rules: number;
   warning_rules: number;
   rules: GapRule[];
@@ -473,7 +479,16 @@ export default function DashboardPage() {
         {activeBlueprint && (
           <div className="overflow-x-auto">
             <div className="px-4 py-2.5 bg-slate-50/70 text-xs font-medium text-slate-700 border-b border-slate-100">
-              {activeBlueprint.name}（目标 {activeBlueprint.total_questions} 题：40单 + 30多；35简 + 23普 + 12难）
+              {activeBlueprint.name}（目标 {activeBlueprint.total_questions} 题：
+              {[
+                (activeBlueprint.target_single ?? 0) > 0 ? `${activeBlueprint.target_single}单` : null,
+                (activeBlueprint.target_multiple ?? 0) > 0 ? `${activeBlueprint.target_multiple}多` : null,
+                (activeBlueprint.target_blank ?? 0) > 0 ? `${activeBlueprint.target_blank}填` : null,
+              ]
+                .filter(Boolean)
+                .join(" + ")}
+              ；{activeBlueprint.target_easy ?? 0}简 + {activeBlueprint.target_medium ?? 0}普 +{" "}
+              {activeBlueprint.target_hard ?? 0}难）
             </div>
             <table className="w-full text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
@@ -524,7 +539,12 @@ export default function DashboardPage() {
                       {r.quota.total}
                     </td>
                     <td className="px-3 py-2.5 text-center font-mono tabular-nums font-semibold">
-                      {r.safe_target}
+                      <div>{r.safe_target}</div>
+                      {r.available.approved_total < r.safe_target && (
+                        <div className="text-[10px] font-normal text-amber-700">
+                          还缺 {r.safe_target - r.available.approved_total}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-center font-mono tabular-nums">
                       <span
@@ -576,7 +596,7 @@ export default function DashboardPage() {
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-red-700">
+                        <span className={r.shortages.length > 0 ? "text-red-700" : "text-emerald-700"}>
                           {r.shortages.length > 0 ? r.shortages.join("，") : "库存健康"}
                         </span>
                         {r.status !== "healthy" && (
@@ -818,8 +838,8 @@ export default function DashboardPage() {
                 <b>≤{perf.thresholds.hard_rate_pct}%</b> · 疑似错题红线{" "}
                 <b>&lt;{perf.thresholds.suspect_error_rate_pct}%</b>（仅统计当前最新内容版本且排除差评/标疑的争议样本）
               </div>
-              <Link href="/admin/settings" className="text-[#007a7c] hover:underline font-medium">
-                去系统设置调整阈值 →
+              <Link href="/admin/thresholds" className="text-[#007a7c] hover:underline font-medium">
+                去阈值标准页面调整 →
               </Link>
             </div>
           )}

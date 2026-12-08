@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ImagePlus,
@@ -11,6 +12,10 @@ import {
   CheckCircle2,
   Plus,
   Lock,
+  FileEdit,
+  RotateCcw,
+  Clock,
+  ArrowRight,
 } from "lucide-react";
 
 interface DisplayGroup {
@@ -59,6 +64,7 @@ export interface InitialQuestionData {
   mutex_group_id: number | null;
   review_status?: string;
   is_locked?: boolean;
+  updated_at?: string;
 }
 
 interface DedupCandidate {
@@ -73,8 +79,34 @@ interface DedupCandidate {
   mutex_group_id: number | null;
   mutex_group_name: string | null;
   lexical_score: number;
+  option_score?: number;
   ai_verdict: "duplicate" | "variant" | "distinct" | null;
   ai_reason: string;
+}
+
+interface LocalDraftSnapshot {
+  saved_at: string;
+  subject_id: number;
+  topic_id: number;
+  question_type: "single" | "multiple" | "blank";
+  difficulty: "easy" | "medium" | "hard";
+  stem: string;
+  stem_media_ids: number[];
+  options: OptionState[];
+  correct_answer: string;
+  analysis: string;
+  analysis_media_ids: number[];
+  course_ids: number[];
+  internal_note: string;
+  external_author_name: string;
+}
+
+interface MyDbDraftItem {
+  id: number;
+  short_code: string;
+  subject_name: string;
+  stem: string;
+  updated_at: string;
 }
 
 interface BlockedDedupHit {
@@ -170,6 +202,18 @@ export default function QuestionEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
+  const [conflictInfo, setConflictInfo] = useState<{
+    message: string;
+    saveAsDraft: boolean;
+    approveAfterSave: boolean;
+  } | null>(null);
+  const expectedUpdatedAtRef = useRef<string>(initial?.updated_at || "");
+  useEffect(() => {
+    if (initial?.updated_at) {
+      expectedUpdatedAtRef.current = initial.updated_at;
+    }
+    setConflictInfo(null);
+  }, [initial?.id, initial?.updated_at]);
 
   // Dual-engine dedup state
   const [dedupLoading, setDedupLoading] = useState(false);
@@ -177,9 +221,24 @@ export default function QuestionEditor({
     ai_used: boolean;
     ai_model: string | null;
     fallback_reason: string | null;
+    max_lexical_score?: number;
+    max_option_score?: number;
+    trigger_ai_recommended?: boolean;
+    auto_mode?: "lexical" | "ai" | null;
     candidates: DedupCandidate[];
     blocked_hits?: BlockedDedupHit[];
   } | null>(null);
+
+  // Auto-save local draft & unsubmitted DB draft reminder (only on /questions/new)
+  const [draftStorageKey, setDraftStorageKey] = useState<string | null>(null);
+  const [pendingLocalDraft, setPendingLocalDraft] = useState<LocalDraftSnapshot | null>(null);
+  const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
+  const [myDbDrafts, setMyDbDrafts] = useState<MyDbDraftItem[]>([]);
+  const [myDbDraftTotal, setMyDbDraftTotal] = useState(0);
+  const [draftBannerCollapsed, setDraftBannerCollapsed] = useState(false);
+  const submittedRef = useRef(false);
+  const restoredTopicIdRef = useRef<number | null>(null);
+  const hasRestoredOrEditedRef = useRef(false);
 
   useEffect(() => {
     async function loadDicts() {
@@ -204,12 +263,277 @@ export default function QuestionEditor({
 
   useEffect(() => {
     if (!dictsLoaded || !subjectId) return;
+    if (
+      restoredTopicIdRef.current &&
+      subjectTopics.some((t) => t.id === restoredTopicIdRef.current)
+    ) {
+      setTopicId(restoredTopicIdRef.current);
+      restoredTopicIdRef.current = null;
+      return;
+    }
     if (subjectTopics.length > 0 && !subjectTopics.some((t) => t.id === topicId)) {
       setTopicId(subjectTopics[0].id);
     } else if (subjectTopics.length === 0) {
       setTopicId(0);
     }
   }, [dictsLoaded, subjectId, subjectTopics, topicId]);
+
+  const hasDraftContent = useMemo(() => {
+    if (isEdit || isLocked) return false;
+    return (
+      stem.trim().length > 0 ||
+      stemMediaIds.length > 0 ||
+      options.some((o) => o.option_text.trim().length > 0 || o.media_id !== null) ||
+      correctAnswer.trim().length > 0 ||
+      analysis.trim().length > 0 ||
+      analysisMediaIds.length > 0 ||
+      internalNote.trim().length > 0 ||
+      externalAuthorName.trim().length > 0
+    );
+  }, [
+    isEdit,
+    isLocked,
+    stem,
+    stemMediaIds,
+    options,
+    correctAnswer,
+    analysis,
+    analysisMediaIds,
+    internalNote,
+    externalAuthorName,
+  ]);
+
+  // Keep latest draft snapshot in ref for synchronous flush on page switch / unload
+  const latestDraftRef = useRef<{
+    key: string | null;
+    hasContent: boolean;
+    hasPendingBanner: boolean;
+    snapshot: LocalDraftSnapshot;
+  }>({
+    key: null,
+    hasContent: false,
+    hasPendingBanner: false,
+    snapshot: {
+      saved_at: "",
+      subject_id: 0,
+      topic_id: 0,
+      question_type: "single",
+      difficulty: "medium",
+      stem: "",
+      stem_media_ids: [],
+      options: defaultOptions(),
+      correct_answer: "",
+      analysis: "",
+      analysis_media_ids: [],
+      course_ids: [],
+      internal_note: "",
+      external_author_name: "",
+    },
+  });
+  latestDraftRef.current = {
+    key: draftStorageKey,
+    hasContent: hasDraftContent,
+    hasPendingBanner: Boolean(pendingLocalDraft),
+    snapshot: {
+      saved_at: new Date().toISOString(),
+      subject_id: subjectId,
+      topic_id: topicId,
+      question_type: questionType,
+      difficulty,
+      stem,
+      stem_media_ids: stemMediaIds,
+      options,
+      correct_answer: correctAnswer,
+      analysis,
+      analysis_media_ids: analysisMediaIds,
+      course_ids: courseIds,
+      internal_note: internalNote,
+      external_author_name: externalAuthorName,
+    },
+  };
+
+  // Load current user's local draft snapshot + DB unsubmitted draft list on /questions/new
+  useEffect(() => {
+    if (isEdit || readOnly) return;
+    let active = true;
+    async function initDrafts() {
+      try {
+        const meRes = await fetch("/api/auth/me");
+        const meData = await meRes.json();
+        const uid = Number(meData?.user?.id || 0);
+        if (!active || !uid) return;
+        const storageKey = `sicert:new-question-draft:u${uid}`;
+        setDraftStorageKey(storageKey);
+
+        try {
+          const raw = window.localStorage.getItem(storageKey);
+          if (raw) {
+            const parsed = JSON.parse(raw) as LocalDraftSnapshot;
+            const meaningful =
+              Boolean(parsed?.stem?.trim()) ||
+              Boolean(parsed?.stem_media_ids?.length) ||
+              Boolean(parsed?.options?.some((o) => o.option_text?.trim() || o.media_id)) ||
+              Boolean(parsed?.correct_answer?.trim()) ||
+              Boolean(parsed?.analysis?.trim());
+            if (meaningful) {
+              setPendingLocalDraft(parsed);
+            } else {
+              window.localStorage.removeItem(storageKey);
+            }
+          }
+        } catch {
+          // ignore malformed localStorage
+        }
+
+        const qRes = await fetch(
+          `/api/questions?review_status=draft&author_id=${uid}&page=1&page_size=10`
+        );
+        const qData = await qRes.json();
+        if (active && qRes.ok) {
+          setMyDbDrafts(
+            (qData.items || []).map(
+              (item: {
+                id: number;
+                short_code: string;
+                subject_name: string;
+                stem: string;
+                updated_at: string;
+              }) => ({
+                id: Number(item.id),
+                short_code: item.short_code,
+                subject_name: item.subject_name,
+                stem: item.stem,
+                updated_at: item.updated_at,
+              })
+            )
+          );
+          setMyDbDraftTotal(Number(qData.total || 0));
+        }
+      } catch {
+        // ignore network hiccup on draft fetch
+      }
+    }
+    initDrafts();
+    return () => {
+      active = false;
+    };
+  }, [isEdit, readOnly]);
+
+  // Debounced localStorage auto-save while typing on /questions/new
+  useEffect(() => {
+    if (isEdit || readOnly || !draftStorageKey || submittedRef.current) return;
+    // Never overwrite an unrestored previous draft while the form is still blank
+    if (pendingLocalDraft && !hasDraftContent) return;
+    if (!hasDraftContent) return;
+
+    hasRestoredOrEditedRef.current = true;
+    const timer = setTimeout(() => {
+      try {
+        const snap: LocalDraftSnapshot = {
+          ...latestDraftRef.current.snapshot,
+          saved_at: new Date().toISOString(),
+        };
+        window.localStorage.setItem(draftStorageKey, JSON.stringify(snap));
+        setAutoSavedAt(
+          new Date().toLocaleTimeString("zh-CN", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        );
+        if (pendingLocalDraft) setPendingLocalDraft(null);
+      } catch {
+        // ignore quota errors
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [
+    isEdit,
+    readOnly,
+    draftStorageKey,
+    hasDraftContent,
+    pendingLocalDraft,
+    subjectId,
+    topicId,
+    questionType,
+    difficulty,
+    stem,
+    stemMediaIds,
+    options,
+    correctAnswer,
+    analysis,
+    analysisMediaIds,
+    courseIds,
+    internalNote,
+    externalAuthorName,
+  ]);
+
+  // Flush local draft synchronously on route switch (unmount) or tab close + warn on beforeunload
+  useEffect(() => {
+    if (isEdit || readOnly) return;
+    const flushDraft = () => {
+      const cur = latestDraftRef.current;
+      if (submittedRef.current || !cur.key || !cur.hasContent) return;
+      if (cur.hasPendingBanner && !hasRestoredOrEditedRef.current) return;
+      try {
+        window.localStorage.setItem(
+          cur.key,
+          JSON.stringify({ ...cur.snapshot, saved_at: new Date().toISOString() })
+        );
+      } catch {
+        // ignore
+      }
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushDraft();
+      const cur = latestDraftRef.current;
+      if (!submittedRef.current && cur.hasContent) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("pagehide", flushDraft);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      flushDraft();
+      window.removeEventListener("pagehide", flushDraft);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [isEdit, readOnly]);
+
+  function handleRestoreLocalDraft() {
+    if (!pendingLocalDraft) return;
+    const d = pendingLocalDraft;
+    hasRestoredOrEditedRef.current = true;
+    restoredTopicIdRef.current = d.topic_id || null;
+    if (d.subject_id) setSubjectId(d.subject_id);
+    if (d.topic_id) setTopicId(d.topic_id);
+    setQuestionType(d.question_type || "single");
+    setDifficulty(d.difficulty || "medium");
+    setStem(d.stem || "");
+    setStemMediaIds(Array.isArray(d.stem_media_ids) ? d.stem_media_ids : []);
+    setOptions(Array.isArray(d.options) && d.options.length > 0 ? d.options : defaultOptions());
+    setCorrectAnswer(d.correct_answer || "");
+    setAnalysis(d.analysis || "");
+    setAnalysisMediaIds(Array.isArray(d.analysis_media_ids) ? d.analysis_media_ids : []);
+    setCourseIds(Array.isArray(d.course_ids) ? d.course_ids : []);
+    setInternalNote(d.internal_note || "");
+    setExternalAuthorName(d.external_author_name || "");
+    setPendingLocalDraft(null);
+    setSuccessMsg("已恢复上次自动暂存的草稿，可继续编辑并提交");
+  }
+
+  function handleDiscardLocalDraft() {
+    if (draftStorageKey) {
+      try {
+        window.localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
+    }
+    setPendingLocalDraft(null);
+    setAutoSavedAt(null);
+  }
 
   const effectiveOptionCount = useMemo(
     () => options.filter((o) => o.option_text.trim().length > 0 || o.media_id !== null).length,
@@ -287,30 +611,67 @@ export default function QuestionEditor({
   }
 
   const dedupReqSeqRef = useRef(0);
-  const autoCheckedInitialRef = useRef(false);
-  const lastAutoSubjectRef = useRef<number>(initial?.subject_id || 0);
+  const lastAutoAiKeyRef = useRef("");
+  const lastAutoLexKeyRef = useRef("");
+  const initEditFingerprintRef = useRef(
+    isEdit
+      ? `${initial?.subject_id || 0}|${initial?.topic_id || 0}|${(initial?.stem || "").trim()}|${(initial?.options || []).map((o) => o.option_text.trim()).join("||")}`
+      : ""
+  );
 
-  async function runDedup(useAi: boolean, silent = false) {
-    if (stem.trim().length < 4) {
-      if (!silent) setError("请先输入至少 4 个字符的题干再查重");
+  const optionsTextsKey = useMemo(
+    () =>
+      questionType === "blank"
+        ? ""
+        : options
+            .map((o) => o.option_text.trim())
+            .filter(Boolean)
+            .join("||"),
+    [questionType, options]
+  );
+
+  const optionsNormLen = useMemo(
+    () =>
+      optionsTextsKey
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "").length,
+    [optionsTextsKey]
+  );
+
+  async function runDedup(
+    useAi: boolean,
+    silent = false,
+    autoMode: "lexical" | "ai" | null = null
+  ) {
+    const trimmedStem = stem.trim();
+    if (trimmedStem.length < 2) {
+      if (!silent) setError("请先输入至少 2 个字符的题干再查重");
       return;
     }
     const seq = ++dedupReqSeqRef.current;
     if (!silent) setError("");
     setDedupLoading(true);
     try {
-      const optSummary = options
-        .filter((o) => o.option_text.trim())
-        .map((o) => `${o.option_label}:${o.option_text.trim().slice(0, 30)}`)
-        .join(" / ");
+      const optTexts =
+        questionType === "blank"
+          ? []
+          : options.map((o) => o.option_text.trim()).filter(Boolean);
+      const optSummary =
+        questionType === "blank"
+          ? ""
+          : options
+              .filter((o) => o.option_text.trim())
+              .map((o) => `${o.option_label}:${o.option_text.trim().slice(0, 60)}`)
+              .join(" / ");
       const res = await fetch("/api/questions/dedup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          stem,
+          stem: trimmedStem,
           subject_id: subjectId || null,
           topic_id: topicId || null,
           options_summary: optSummary,
+          options_texts: optTexts,
           exclude_question_id: initial?.id,
           use_ai: useAi,
         }),
@@ -318,7 +679,17 @@ export default function QuestionEditor({
       const data = await res.json();
       if (seq !== dedupReqSeqRef.current) return;
       if (!res.ok) throw new Error(data.error || "查重失败");
-      setDedupResult(data);
+      setDedupResult({ ...data, auto_mode: autoMode });
+
+      // 两级梯次自动升级：自动词法命中题干 ≥50% 或 选项 ≥50% 时，静默自动激活 AI 判官
+      if (!useAi && autoMode === "lexical" && data.trigger_ai_recommended) {
+        const aiKey = `${subjectId}|${trimmedStem}|${optTexts.join("||")}`;
+        if (lastAutoAiKeyRef.current !== aiKey) {
+          lastAutoAiKeyRef.current = aiKey;
+          // 异步升级为 AI 判官，当前先立刻展示词法结果不阻塞界面
+          runDedup(true, true, "ai");
+        }
+      }
     } catch (e) {
       if (seq !== dedupReqSeqRef.current) return;
       if (!silent) setError(e instanceof Error ? e.message : "查重失败");
@@ -329,27 +700,62 @@ export default function QuestionEditor({
     }
   }
 
-  // 自动毫秒级词法防撞查重：1) 打开「待审核」题目时自动查一次；2) 编辑页切换「产品/技术对象」时自动重查
+  // 自动两级查重：
+  // 1) 题干 >= 8 字，或 题干 >= 2 字且选项合并 >= 12 字（捕捉“题干改英文/换表述但选项相同”）；
+  // 2) 新建页实时自动跑；编辑页在打开待审核/草稿题时立即跑，或在用户修改内容/切换产品后自动跑；
+  // 3) 停顿 800ms 先跑纯词法（0 Token），命中 ≥ 50% 自动唤醒 AI 语义判官。
   useEffect(() => {
-    if (!isEdit || !subjectId || stem.trim().length < 4) return;
-    const isInitialPending =
-      !autoCheckedInitialRef.current && initial?.review_status === "pending";
-    const subjectSwitched =
-      lastAutoSubjectRef.current > 0 && lastAutoSubjectRef.current !== subjectId;
-    if (!isInitialPending && !subjectSwitched) return;
+    if (isLocked) return;
+    const trimmedStem = stem.trim();
+    const readyForAuto =
+      trimmedStem.length >= 8 || (trimmedStem.length >= 2 && optionsNormLen >= 12);
+    if (!readyForAuto) {
+      if (!isEdit && trimmedStem.length < 4 && optionsNormLen < 12) {
+        setDedupResult(null);
+      }
+      return;
+    }
 
-    autoCheckedInitialRef.current = true;
-    lastAutoSubjectRef.current = subjectId;
+    const currentFp = `${subjectId}|${topicId}|${trimmedStem}|${optionsTextsKey}`;
+    if (isEdit) {
+      const isInitialPendingOrDraft =
+        initial?.review_status === "pending" || initial?.review_status === "draft";
+      const unchangedFromInitial = currentFp === initEditFingerprintRef.current;
+      if (unchangedFromInitial && !isInitialPendingOrDraft) {
+        return;
+      }
+    }
+
+    if (lastAutoLexKeyRef.current === currentFp) return;
+
+    const delay =
+      isEdit && currentFp === initEditFingerprintRef.current ? 180 : 800;
     const timer = setTimeout(() => {
-      runDedup(false, true);
-    }, 150);
+      lastAutoLexKeyRef.current = currentFp;
+      runDedup(false, true, "lexical");
+    }, delay);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEdit, subjectId, initial?.id, initial?.review_status]);
+  }, [
+    isEdit,
+    isLocked,
+    subjectId,
+    topicId,
+    stem,
+    optionsTextsKey,
+    optionsNormLen,
+    initial?.id,
+    initial?.review_status,
+  ]);
 
-  async function handleSubmit(saveAsDraft: boolean, approveAfterSave = false) {
+  async function handleSubmit(
+    saveAsDraft: boolean,
+    approveAfterSave = false,
+    forceOverwrite = false
+  ) {
     setError("");
     setSuccessMsg("");
+    setConflictInfo(null);
     if (uploadingCount > 0) {
       setError("图片仍在上传中，请稍候片刻再提交保存");
       return;
@@ -386,6 +792,9 @@ export default function QuestionEditor({
         internal_note: internalNote,
         external_author_name: externalAuthorName,
         mutex_group_id: initial?.mutex_group_id ?? null,
+        expected_updated_at:
+          isEdit && expectedUpdatedAtRef.current ? expectedUpdatedAtRef.current : undefined,
+        force_overwrite: isEdit ? forceOverwrite : undefined,
         review_status: isEdit
           ? approveAfterSave
             ? "approved"
@@ -403,9 +812,20 @@ export default function QuestionEditor({
         body: JSON.stringify(payload),
       });
       const data = await res.json();
+      if (res.status === 409 && isEdit) {
+        setConflictInfo({
+          message: data.error || "该题刚刚已被他人修改，请先刷新查看最新版本。",
+          saveAsDraft,
+          approveAfterSave,
+        });
+        return;
+      }
       if (!res.ok) throw new Error(data.error || "保存失败");
 
       if (isEdit) {
+        if (data.updated_at) {
+          expectedUpdatedAtRef.current = data.updated_at;
+        }
         const codeNote =
           data.short_code_changed && data.short_code
             ? `（短编号已同步更新为 ${data.short_code}）`
@@ -421,6 +841,16 @@ export default function QuestionEditor({
         if (onSaved) onSaved({ approved: approveAfterSave });
         router.refresh();
       } else {
+        submittedRef.current = true;
+        if (draftStorageKey) {
+          try {
+            window.localStorage.removeItem(draftStorageKey);
+          } catch {
+            // ignore
+          }
+        }
+        setPendingLocalDraft(null);
+        setAutoSavedAt(null);
         window.dispatchEvent(new Event("sicert:refresh-nav-counts"));
         router.push(`/questions/${data.id}`);
         router.refresh();
@@ -436,6 +866,110 @@ export default function QuestionEditor({
     <div className="grid grid-cols-12 gap-5">
       {/* 左侧主编辑区 */}
       <div className="col-span-12 lg:col-span-8 space-y-4">
+        {!isEdit && !readOnly && (pendingLocalDraft || myDbDrafts.length > 0) && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-3.5 space-y-2.5 text-xs text-amber-950">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 font-semibold text-sm text-amber-900">
+                <FileEdit className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>您有尚未完成提交的草稿</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDraftBannerCollapsed((v) => !v)}
+                className="text-[11px] text-amber-700 hover:text-amber-900 underline cursor-pointer"
+              >
+                {draftBannerCollapsed ? "展开查看" : "暂时收起"}
+              </button>
+            </div>
+
+            {!draftBannerCollapsed && (
+              <div className="space-y-2.5">
+                {pendingLocalDraft && (
+                  <div className="rounded-md bg-white/95 border border-amber-200 px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 font-medium text-amber-900">
+                        <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>
+                          上次离开前自动暂存的未完成题目（
+                          {new Date(pendingLocalDraft.saved_at).toLocaleString("zh-CN", {
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                          ）
+                        </span>
+                      </div>
+                      <div className="text-slate-600 truncate">
+                        {pendingLocalDraft.stem?.trim() || "（已填写部分选项 / 贴图，尚未填写题干）"}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleRestoreLocalDraft}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white font-medium cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        恢复继续编辑
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDiscardLocalDraft}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
+                      >
+                        丢弃暂存
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {myDbDrafts.length > 0 && (
+                  <div className="rounded-md bg-white/95 border border-amber-200 px-3 py-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-medium text-amber-900">
+                        已保存为草稿、待您完善并提交审核的题目（共 {myDbDraftTotal} 道）：
+                      </span>
+                      {myDbDraftTotal > 5 && (
+                        <Link
+                          href="/questions?review_status=draft"
+                          className="text-[11px] font-medium text-[#007a7c] hover:underline"
+                        >
+                          查看全部 {myDbDraftTotal} 道草稿 →
+                        </Link>
+                      )}
+                    </div>
+                    <div className="space-y-1.5">
+                      {myDbDrafts.slice(0, 5).map((d) => (
+                        <div
+                          key={d.id}
+                          className="flex items-center justify-between gap-3 py-1 border-t border-amber-100 first:border-t-0 first:pt-0"
+                        >
+                          <div className="min-w-0 flex-1 flex items-center gap-2">
+                            <span className="font-mono font-semibold text-slate-700 shrink-0">
+                              {d.short_code}
+                            </span>
+                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                              {d.subject_name}
+                            </span>
+                            <span className="text-slate-700 truncate">{d.stem}</span>
+                          </div>
+                          <Link
+                            href={`/questions/${d.id}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#007a7c] text-[#007a7c] hover:bg-teal-50 font-medium shrink-0"
+                          >
+                            去完善并提交 <ArrowRight className="w-3 h-3" />
+                          </Link>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {actuallyLocked ? (
           <div className="rounded border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-900 flex items-center gap-2">
             <Lock className="w-4 h-4 shrink-0" />
@@ -970,7 +1504,29 @@ export default function QuestionEditor({
         {!isLocked && (
           <div className="sticky bottom-3 z-10 bg-white/95 backdrop-blur border border-slate-200 rounded-lg px-4 py-2.5 shadow-md flex items-center justify-between gap-3 flex-wrap">
             <div className="text-xs min-w-0 flex-1">
-              {error ? (
+              {conflictInfo ? (
+                <div className="flex items-center gap-2 flex-wrap text-amber-900 font-medium">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{conflictInfo.message}</span>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="px-2.5 py-1 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-xs font-medium cursor-pointer"
+                  >
+                    刷新最新版本
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      handleSubmit(conflictInfo.saveAsDraft, conflictInfo.approveAfterSave, true)
+                    }
+                    className="px-2.5 py-1 rounded border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                  >
+                    仍覆盖保存
+                  </button>
+                </div>
+              ) : error ? (
                 <span className="text-red-600 font-medium">{error}</span>
               ) : successMsg ? (
                 <span className="inline-flex items-center gap-2.5 flex-wrap text-emerald-700 font-medium">
@@ -985,8 +1541,17 @@ export default function QuestionEditor({
                     </button>
                   )}
                 </span>
+              ) : autoSavedAt ? (
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <Clock className="w-3.5 h-3.5 text-teal-600" />
+                  已自动暂存草稿（{autoSavedAt}），切换页面不会丢失
+                </span>
               ) : (
-                <span className="text-slate-400">修改题干、选项或答案后，可在此直接保存</span>
+                <span className="text-slate-400">
+                  {isEdit
+                    ? "修改题干、选项或答案后，可在此直接保存"
+                    : "编辑过程中自动暂存本地草稿，填写完整后可直接提交审核"}
+                </span>
               )}
             </div>
 
@@ -1016,7 +1581,9 @@ export default function QuestionEditor({
                   : saving
                   ? "正在保存..."
                   : resubmitAfterEdit
-                  ? "保存并重新提交审核"
+                  ? initial?.review_status === "draft"
+                    ? "保存并提交审核"
+                    : "保存并重新提交审核"
                   : isEdit
                   ? "保存修改"
                   : "提交入库（进入待审核）"}
@@ -1048,15 +1615,14 @@ export default function QuestionEditor({
           </div>
 
           <p className="text-xs text-slate-500 leading-relaxed">
-            第一级毫秒召回 Top 15 词法相似题；第二级调用已配置的大模型判定
-            「高度重复 / 相似参考 / 考点不同」并给出中文理由，助您避免重复出题。
+            输入题干或选项后将自动查重；发现疑似重复时自动启用 AI 语义复核，助您避免重复出题。
           </p>
 
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               disabled={dedupLoading}
-              onClick={() => runDedup(true)}
+              onClick={() => runDedup(true, false, null)}
               className="inline-flex items-center justify-center gap-1.5 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white px-3 py-2 text-xs font-medium disabled:opacity-60 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -1065,7 +1631,7 @@ export default function QuestionEditor({
             <button
               type="button"
               disabled={dedupLoading}
-              onClick={() => runDedup(false)}
+              onClick={() => runDedup(false, false, null)}
               className="inline-flex items-center justify-center gap-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-medium disabled:opacity-60 cursor-pointer"
             >
               <SearchCheck className="w-3.5 h-3.5" />
@@ -1078,7 +1644,18 @@ export default function QuestionEditor({
               <div className="text-[11px] px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 text-slate-600">
                 {dedupResult.ai_used ? (
                   <span className="text-emerald-700 font-medium">
-                    ✓ AI 语义判官已启用（模型：{dedupResult.ai_model}）
+                    ✓ AI 语义判官已完成复核（{dedupResult.ai_model}）
+                  </span>
+                ) : dedupResult.auto_mode === "lexical" && !dedupResult.trigger_ai_recommended ? (
+                  <span className="text-slate-600">
+                    ✓ 已自动查重（最高相似度{" "}
+                    {Math.round(
+                      Math.max(
+                        dedupResult.max_lexical_score || 0,
+                        dedupResult.max_option_score || 0
+                      ) * 100
+                    )}
+                    %）
                   </span>
                 ) : (
                   <span className="text-amber-700">
@@ -1146,10 +1723,21 @@ export default function QuestionEditor({
                           >
                             {c.short_code}
                           </a>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap justify-end">
                             <span className="text-[11px] text-slate-400 tabular-nums">
-                              词法 {Math.round(c.lexical_score * 100)}%
+                              题干 {Math.round(c.lexical_score * 100)}%
                             </span>
+                            {(c.option_score ?? 0) >= 0.35 && (
+                              <span
+                                className={`text-[11px] px-1.5 py-0.5 rounded tabular-nums font-medium ${
+                                  (c.option_score ?? 0) >= 0.5
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                选项 {Math.round((c.option_score ?? 0) * 100)}%
+                              </span>
+                            )}
                             <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${badge.cls}`}>
                               {badge.text}
                             </span>

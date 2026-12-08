@@ -92,7 +92,7 @@ const legacyRuleInputSchema = z
     easy_count: z.number().int().min(0),
     medium_count: z.number().int().min(0),
     hard_count: z.number().int().min(0),
-    balance_across_topics: z.boolean().default(true),
+    balance_across_topics: z.boolean().default(false),
   })
   .refine(
     (r) =>
@@ -109,7 +109,7 @@ const topicWeightRuleSchema = z.object({
   subject_id: z.number().int().positive("请选择产品/技术对象"),
   topic_ids: z.array(z.number().int().positive()).default([]),
   weight_pct: z.number().min(1, "每个考点占比至少 1%").max(100, "单个考点占比不超过 100%"),
-  balance_across_topics: z.boolean().default(true),
+  balance_across_topics: z.boolean().default(false),
 });
 
 const baseFields = {
@@ -125,6 +125,7 @@ const baseFields = {
   prefer_good_quality: z.boolean().default(true),
   avoid_recent_papers: z.number().int().min(0).max(20).default(2),
   export_as_indefinite: z.boolean().default(false),
+  kaas_easy_mode: z.boolean().optional().default(false),
   score_single: z.number().min(0).max(100).optional(),
   score_multiple: z.number().min(0).max(100).optional(),
   score_blank: z.number().min(0).max(100).optional(),
@@ -170,6 +171,7 @@ export interface NormalizedBlueprintData {
   prefer_good_quality: boolean;
   avoid_recent_papers: number;
   export_as_indefinite: boolean;
+  kaas_easy_mode: boolean;
   total_questions: number;
   target_single: number;
   target_multiple: number;
@@ -314,15 +316,19 @@ export function normalizeBlueprintPayload(
     ]);
     const diffMatrix = allocateMatrix(rowTotals, [targetEasy, targetMedium, targetHard]);
 
+    const cleanTags = Array.from(new Set(parsed.tags.map((t) => t.trim()).filter(Boolean)));
+    const isKaas = cleanTags.some((t) => t.toUpperCase() === "KAAS");
+
     return {
       data: {
         code: parsed.code,
         name: parsed.name,
         description: parsed.description,
-        tags: Array.from(new Set(parsed.tags.map((t) => t.trim()).filter(Boolean))),
+        tags: cleanTags,
         prefer_good_quality: parsed.prefer_good_quality,
         avoid_recent_papers: parsed.avoid_recent_papers,
         export_as_indefinite: parsed.export_as_indefinite,
+        kaas_easy_mode: isKaas ? Boolean(parsed.kaas_easy_mode) : false,
         total_questions: totalQ,
         target_single: parsed.target_single,
         target_multiple: parsed.target_multiple,
@@ -365,15 +371,19 @@ export function normalizeBlueprintPayload(
   const scoring = resolveScoring(totals.single, totals.multiple, totals.blank);
   if (scoring.error) return { error: scoring.error };
 
+  const cleanTags = Array.from(new Set(parsed.tags.map((t) => t.trim()).filter(Boolean)));
+  const isKaas = cleanTags.some((t) => t.toUpperCase() === "KAAS");
+
   return {
     data: {
       code: parsed.code,
       name: parsed.name,
       description: parsed.description,
-      tags: Array.from(new Set(parsed.tags.map((t) => t.trim()).filter(Boolean))),
+      tags: cleanTags,
       prefer_good_quality: parsed.prefer_good_quality,
       avoid_recent_papers: parsed.avoid_recent_papers,
       export_as_indefinite: parsed.export_as_indefinite,
+      kaas_easy_mode: isKaas ? Boolean(parsed.kaas_easy_mode) : false,
       total_questions: totals.single + totals.multiple + totals.blank,
       target_single: totals.single,
       target_multiple: totals.multiple,

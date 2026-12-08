@@ -4,12 +4,16 @@ import { NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { pool } from "@/lib/db";
-import { requireApiPermission } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
+import { getUserRole } from "@/lib/permissions";
 import { resolveSafeMediaPath } from "@/lib/media";
 
 export async function GET() {
-  const auth = await requireApiPermission("paper:export");
+  const auth = await requireApiUser();
   if (auth.error) return auth.error;
+  if (getUserRole(auth.user) !== "super_admin") {
+    return NextResponse.json({ error: "仅超级管理员可导出全库备份" }, { status: 403 });
+  }
 
   const client = await pool.connect();
   let qRes, optRes, mediaRes, courseMapRes, dictSubjRes, dictTopicRes;
@@ -25,6 +29,7 @@ export async function GET() {
       stem_media_ids: string[];
       correct_answer: string;
       analysis: string;
+      analysis_media_ids: string[];
       internal_note: string;
       external_author_name: string;
       author_name: string;
@@ -36,7 +41,7 @@ export async function GET() {
     }>(
       `SELECT q.id, q.short_code, s.name AS subject_name, t.name AS topic_name,
               q.question_type, q.difficulty, q.stem, q.stem_media_ids,
-              q.correct_answer, q.analysis, q.internal_note, q.external_author_name,
+              q.correct_answer, q.analysis, q.analysis_media_ids, q.internal_note, q.external_author_name,
               u.display_name AS author_name, q.review_status, q.quality_summary,
               q.is_locked, q.exposure_count, q.created_at
        FROM questions q
@@ -88,12 +93,21 @@ export async function GET() {
     }
   }
 
-  const optsByQ = new Map<number, Array<{ label: string; text: string; mediaFile: string }>>();
+  const optsByQ = new Map<
+    number,
+    Array<{ label: string; text: string; mediaId: number | null; mediaFile: string }>
+  >();
   for (const o of optRes.rows) {
     const qid = Number(o.question_id);
     const list = optsByQ.get(qid) || [];
-    const mInfo = o.media_id ? mediaById.get(Number(o.media_id)) : undefined;
-    list.push({ label: o.option_label, text: o.option_text, mediaFile: mInfo?.filename || "" });
+    const mid = o.media_id ? Number(o.media_id) : null;
+    const mInfo = mid ? mediaById.get(mid) : undefined;
+    list.push({
+      label: o.option_label,
+      text: o.option_text,
+      mediaId: mInfo ? mid : null,
+      mediaFile: mInfo?.filename || "",
+    });
     optsByQ.set(qid, list);
   }
 
@@ -129,6 +143,7 @@ export async function GET() {
     { header: "选项H", key: "H", width: 16 },
     { header: "正确答案", key: "answer", width: 14 },
     { header: "答案解析", key: "analysis", width: 34 },
+    { header: "解析图片", key: "analysis_imgs", width: 24 },
     { header: "关联课程代号", key: "courses", width: 18 },
     { header: "提交人", key: "author", width: 14 },
     { header: "外部供稿人", key: "ext", width: 14 },
@@ -160,15 +175,21 @@ export async function GET() {
       }
     }
 
+    const analysisFiles: string[] = [];
+    for (const midStr of q.analysis_media_ids || []) {
+      const mid = Number(midStr);
+      const info = mediaById.get(mid);
+      if (info) {
+        analysisFiles.push(info.filename);
+        usedMediaIds.add(mid);
+      }
+    }
+
     const opts = optsByQ.get(qid) || [];
     const optMap: Record<string, string> = {};
     for (const o of opts) {
       optMap[o.label] = [o.text, o.mediaFile ? `[图:${o.mediaFile}]` : ""].filter(Boolean).join(" ");
-    }
-    for (const o of optRes.rows) {
-      if (Number(o.question_id) === qid && o.media_id) {
-        usedMediaIds.add(Number(o.media_id));
-      }
+      if (o.mediaId) usedMediaIds.add(o.mediaId);
     }
 
     ws.addRow({
@@ -192,6 +213,7 @@ export async function GET() {
       H: optMap.H || "",
       answer: q.correct_answer,
       analysis: q.analysis,
+      analysis_imgs: analysisFiles.join(", "),
       courses: (coursesByQ.get(qid) || []).join(", "),
       author: q.author_name,
       ext: q.external_author_name,
@@ -205,7 +227,10 @@ export async function GET() {
       mdLines.push(`- **${o.label}.** ${o.text}${o.mediaFile ? ` ![${o.label}](./media/${o.mediaFile})` : ""}`);
     }
     mdLines.push(`**答案**：\`${q.correct_answer}\``);
-    if (q.analysis) mdLines.push(`**解析**：${q.analysis}`);
+    if (q.analysis || analysisFiles.length > 0) {
+      mdLines.push(`**解析**：${q.analysis || ""}`.trim());
+      for (const af of analysisFiles) mdLines.push(`![analysis](./media/${af})`);
+    }
     mdLines.push("");
   }
 

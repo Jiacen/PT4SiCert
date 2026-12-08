@@ -2138,7 +2138,7 @@ async function main() {
       const batch = toInsert.slice(start, start + CHUNK);
       const vals: unknown[] = [];
       const tuples = batch.map((item, idx) => {
-        const b = idx * 15;
+        const b = idx * 16;
         vals.push(
           item.shortCode,
           item.subjectId,
@@ -2154,16 +2154,17 @@ async function main() {
           item.q.legacyKeywords,
           adminId,
           item.q.reviewStatus,
-          item.q.isLocked
+          item.q.isLocked,
+          item.q.sourcePriority === 1
         );
-        return `($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6},$${b + 7}::bigint[],$${b + 8},$${b + 9},$${b + 10},$${b + 11},$${b + 12},$${b + 13},$${b + 14},$${b + 15})`;
+        return `($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6},$${b + 7}::bigint[],$${b + 8},$${b + 9},$${b + 10},$${b + 11},$${b + 12},$${b + 13},$${b + 14},$${b + 15},$${b + 16})`;
       });
 
       const qRes = await client.query<{ id: string; short_code: string }>(
         `INSERT INTO questions (
            short_code, subject_id, topic_id, question_type, difficulty,
            stem, stem_media_ids, normalized_stem, correct_answer, analysis,
-           internal_note, legacy_keywords, author_id, review_status, is_locked
+           internal_note, legacy_keywords, author_id, review_status, is_locked, is_kaas_legacy
          ) VALUES ${tuples.join(",")}
          RETURNING id, short_code`,
         vals

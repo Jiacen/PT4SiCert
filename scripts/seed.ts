@@ -421,64 +421,75 @@ const PRESET_BLUEPRINTS: BlueprintSeed[] = [
   {
     code: "KAAS-G120",
     name: "SINAMICS 通用驱动系统认证 G120（初级）",
-    description: "KAAS 官方 70 题标准蓝图（40 单选 + 30 多选；35 简单 + 23 普通 + 12 困难）",
+    description: "KAAS 官方 70 题标准蓝图（≥10% 考点单独成行，<10% 考点合并混合随机；40 单选 + 30 多选）",
     rules: [
-      { displayLabel: "变频驱动与电机基础原理", subjectName: "变频与电机通用基础", topicNames: ["变频驱动与电机基础原理"], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "G120 硬件结构与选型", subjectName: "SINAMICS G120", topicNames: ["硬件结构与选型"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "G120 安装与接线", subjectName: "SINAMICS G120", topicNames: ["安装与接线"], single: 4, multiple: 3, blank: 0, easy: 4, medium: 2, hard: 1, balanceAcrossTopics: true },
-      { displayLabel: "G120 操作面板使用", subjectName: "SINAMICS G120", topicNames: ["操作面板使用"], single: 4, multiple: 3, blank: 0, easy: 4, medium: 2, hard: 1, balanceAcrossTopics: true },
-      { displayLabel: "G120 调试软件使用", subjectName: "SINAMICS G120", topicNames: ["调试软件使用"], single: 6, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "G120 基本参数设置与调试", subjectName: "SINAMICS G120", topicNames: ["基本参数设置与调试"], single: 6, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "G120 控制模式与进阶功能、通信与集成", subjectName: "SINAMICS G120", topicNames: ["控制模式与进阶功能", "通信与集成"], single: 4, multiple: 3, blank: 0, easy: 3, medium: 2, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "G120 维护与故障诊断", subjectName: "SINAMICS G120", topicNames: ["维护与故障诊断"], single: 2, multiple: 1, blank: 0, easy: 2, medium: 1, hard: 0, balanceAcrossTopics: true },
+      { displayLabel: "变频驱动与电机基础原理", subjectName: "变频与电机通用基础", topicNames: ["变频驱动与电机基础原理"], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "G120 硬件结构与选型", subjectName: "SINAMICS G120", topicNames: ["硬件结构与选型"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "G120 安装与接线", subjectName: "SINAMICS G120", topicNames: ["安装与接线"], single: 4, multiple: 3, blank: 0, easy: 4, medium: 2, hard: 1, balanceAcrossTopics: false },
+      { displayLabel: "G120 操作面板使用", subjectName: "SINAMICS G120", topicNames: ["操作面板使用"], single: 4, multiple: 3, blank: 0, easy: 4, medium: 2, hard: 1, balanceAcrossTopics: false },
+      { displayLabel: "G120 调试软件使用", subjectName: "SINAMICS G120", topicNames: ["调试软件使用"], single: 6, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "G120 基本参数设置与调试", subjectName: "SINAMICS G120", topicNames: ["基本参数设置与调试"], single: 6, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "G120 控制模式与进阶功能、通信与集成、维护与故障诊断", subjectName: "SINAMICS G120", topicNames: ["控制模式与进阶功能", "通信与集成", "维护与故障诊断"], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: false },
     ],
   },
   {
     code: "KAAS-V90",
     name: "SINAMICS 伺服驱动系统认证 V90（初级）",
-    description: "KAAS 官方 70 题标准蓝图（40 单选 + 30 多选；35 简单 + 23 普通 + 12 困难）",
+    description: "KAAS 官方 70 题标准蓝图（≥10% 考点单独成行，<10% 考点合并混合随机；40 单选 + 30 多选）",
     rules: [
-      { displayLabel: "伺服驱动通用基础（全部）", subjectName: "伺服驱动通用基础", topicNames: [], single: 2, multiple: 2, blank: 0, easy: 2, medium: 1, hard: 1, balanceAcrossTopics: true },
-      { displayLabel: "V90 硬件结构与选型", subjectName: "SINAMICS V90", topicNames: ["硬件结构与选型"], single: 4, multiple: 3, blank: 0, easy: 3, medium: 2, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "V90 安装与接线、基本参数设置与调试", subjectName: "SINAMICS V90", topicNames: ["安装与接线", "基本参数设置与调试"], single: 6, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "V90 操作面板使用、调试软件使用", subjectName: "SINAMICS V90", topicNames: ["操作面板使用", "调试软件使用"], single: 2, multiple: 2, blank: 0, easy: 2, medium: 1, hard: 1, balanceAcrossTopics: true },
-      { displayLabel: "V90 控制模式与进阶功能", subjectName: "SINAMICS V90", topicNames: ["控制模式与进阶功能"], single: 12, multiple: 9, blank: 0, easy: 12, medium: 6, hard: 3, balanceAcrossTopics: true },
-      { displayLabel: "V90 通信与集成", subjectName: "SINAMICS V90", topicNames: ["通信与集成"], single: 10, multiple: 7, blank: 0, easy: 8, medium: 7, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "V90 维护与故障诊断", subjectName: "SINAMICS V90", topicNames: ["维护与故障诊断"], single: 4, multiple: 2, blank: 0, easy: 3, medium: 2, hard: 1, balanceAcrossTopics: true },
+      { displayLabel: "伺服驱动通用基础（全部）", subjectName: "伺服驱动通用基础", topicNames: [], single: 2, multiple: 2, blank: 0, easy: 2, medium: 1, hard: 1, balanceAcrossTopics: false },
+      { displayLabel: "V90 硬件结构与选型", subjectName: "SINAMICS V90", topicNames: ["硬件结构与选型"], single: 4, multiple: 3, blank: 0, easy: 3, medium: 2, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "V90 安装与接线、基本参数设置与调试、操作面板使用、调试软件使用", subjectName: "SINAMICS V90", topicNames: ["安装与接线", "基本参数设置与调试", "操作面板使用", "调试软件使用"], single: 8, multiple: 7, blank: 0, easy: 7, medium: 5, hard: 3, balanceAcrossTopics: false },
+      { displayLabel: "V90 控制模式与进阶功能", subjectName: "SINAMICS V90", topicNames: ["控制模式与进阶功能"], single: 12, multiple: 9, blank: 0, easy: 12, medium: 6, hard: 3, balanceAcrossTopics: false },
+      { displayLabel: "V90 通信与集成", subjectName: "SINAMICS V90", topicNames: ["通信与集成"], single: 10, multiple: 7, blank: 0, easy: 8, medium: 7, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "V90 维护与故障诊断", subjectName: "SINAMICS V90", topicNames: ["维护与故障诊断"], single: 4, multiple: 2, blank: 0, easy: 3, medium: 2, hard: 1, balanceAcrossTopics: false },
     ],
   },
   {
     code: "KAAS-200SMART",
     name: "小型电气自动化认证 S7-200 SMART（初级）",
-    description: "KAAS 官方 70 题标准蓝图（40 单选 + 30 多选；35 简单 + 23 普通 + 12 困难）",
+    description: "KAAS 官方 70 题标准蓝图（5 大考点均 ≥10% 独立成行；40 单选 + 30 多选）",
     rules: [
-      { displayLabel: "基本硬件功能（含存储卡）", subjectName: "S7-200 SMART (含 G2)", topicNames: ["基本硬件功能（含结构、安装接线、存储卡）"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 4, hard: 3, balanceAcrossTopics: true },
-      { displayLabel: "编程与软件应用", subjectName: "S7-200 SMART (含 G2)", topicNames: ["编程与软件应用"], single: 10, multiple: 7, blank: 0, easy: 8, medium: 6, hard: 3, balanceAcrossTopics: true },
-      { displayLabel: "通信与集成", subjectName: "S7-200 SMART (含 G2)", topicNames: ["通信与集成"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "工艺与高级功能", subjectName: "S7-200 SMART (含 G2)", topicNames: ["工艺与高级功能"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "维护与故障诊断", subjectName: "S7-200 SMART (含 G2)", topicNames: ["维护与故障诊断"], single: 6, multiple: 5, blank: 0, easy: 6, medium: 3, hard: 2, balanceAcrossTopics: true },
+      { displayLabel: "基本硬件功能（含存储卡）", subjectName: "S7-200 SMART (含 G2)", topicNames: ["基本硬件功能（含结构、安装接线、存储卡）"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 4, hard: 3, balanceAcrossTopics: false },
+      { displayLabel: "编程与软件应用", subjectName: "S7-200 SMART (含 G2)", topicNames: ["编程与软件应用"], single: 10, multiple: 7, blank: 0, easy: 8, medium: 6, hard: 3, balanceAcrossTopics: false },
+      { displayLabel: "通信与集成", subjectName: "S7-200 SMART (含 G2)", topicNames: ["通信与集成"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "工艺与高级功能", subjectName: "S7-200 SMART (含 G2)", topicNames: ["工艺与高级功能"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "维护与故障诊断", subjectName: "S7-200 SMART (含 G2)", topicNames: ["维护与故障诊断"], single: 6, multiple: 5, blank: 0, easy: 6, medium: 3, hard: 2, balanceAcrossTopics: false },
     ],
   },
   {
     code: "KAAS-1200-SYS",
     name: "中型电气自动化以及系统认证 S7-1200（初级）",
-    description: "KAAS 官方 70 题标准蓝图（S7-1200 + Basic 面板 + G120 系统认证）",
+    description: "KAAS 官方 70 题标准蓝图（S7-1200 + Basic 面板 + G120 系统认证；≥10% 单独成行，<10% 合并混合随机）",
     rules: [
-      { displayLabel: "S7-1200 基本硬件功能", subjectName: "S7-1200 (含 G2)", topicNames: ["基本硬件功能"], single: 7, multiple: 5, blank: 0, easy: 6, medium: 4, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "S7-1200 编程与软件应用、通信与集成", subjectName: "S7-1200 (含 G2)", topicNames: ["编程与软件应用", "通信与集成"], single: 18, multiple: 14, blank: 0, easy: 16, medium: 10, hard: 6, balanceAcrossTopics: true },
-      { displayLabel: "S7-1200 维护与故障诊断", subjectName: "S7-1200 (含 G2)", topicNames: ["维护与故障诊断"], single: 4, multiple: 2, blank: 0, easy: 3, medium: 2, hard: 1, balanceAcrossTopics: true },
-      { displayLabel: "Basic 精简系列面板（全部）", subjectName: "Basic 精简系列面板", topicNames: [], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: true },
-      { displayLabel: "SINAMICS G120 核心考点", subjectName: "SINAMICS G120", topicNames: ["硬件结构与选型", "基本参数设置与调试", "控制模式与进阶功能", "维护与故障诊断"], single: 5, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 1, balanceAcrossTopics: true },
+      { displayLabel: "S7-1200 基本硬件功能", subjectName: "S7-1200 (含 G2)", topicNames: ["基本硬件功能"], single: 7, multiple: 5, blank: 0, easy: 6, medium: 4, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "S7-1200 编程与软件应用", subjectName: "S7-1200 (含 G2)", topicNames: ["编程与软件应用"], single: 15, multiple: 11, blank: 0, easy: 13, medium: 8, hard: 5, balanceAcrossTopics: false },
+      { displayLabel: "S7-1200 通信与集成、工艺与高级功能、维护与故障诊断", subjectName: "S7-1200 (含 G2)", topicNames: ["通信与集成", "工艺与高级功能", "维护与故障诊断"], single: 7, multiple: 5, blank: 0, easy: 6, medium: 4, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "Basic 精简系列面板（全部）", subjectName: "Basic 精简系列面板", topicNames: [], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "SINAMICS G120 核心考点", subjectName: "SINAMICS G120", topicNames: ["硬件结构与选型", "基本参数设置与调试", "控制模式与进阶功能", "维护与故障诊断"], single: 5, multiple: 5, blank: 0, easy: 5, medium: 4, hard: 1, balanceAcrossTopics: false },
     ],
   },
   {
     code: "KAAS-1200",
     name: "中型电气自动化认证 S7-1200（初级）",
-    description: "KAAS 官方 70 题标准蓝图（S7-1200 单产品认证）",
+    description: "KAAS 官方 70 题标准蓝图（S7-1200 单产品认证；≥10% 单独成行，<10% 合并混合随机）",
     rules: [
-      { displayLabel: "S7-1200 基本硬件功能", subjectName: "S7-1200 (含 G2)", topicNames: ["基本硬件功能"], single: 10, multiple: 8, blank: 0, easy: 8, medium: 7, hard: 3, balanceAcrossTopics: true },
-      { displayLabel: "S7-1200 编程与软件应用、通信与集成", subjectName: "S7-1200 (含 G2)", topicNames: ["编程与软件应用", "通信与集成"], single: 24, multiple: 18, blank: 0, easy: 22, medium: 13, hard: 7, balanceAcrossTopics: true },
-      { displayLabel: "S7-1200 维护与故障诊断", subjectName: "S7-1200 (含 G2)", topicNames: ["维护与故障诊断"], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: true },
+      { displayLabel: "S7-1200 基本硬件功能", subjectName: "S7-1200 (含 G2)", topicNames: ["基本硬件功能"], single: 10, multiple: 8, blank: 0, easy: 8, medium: 7, hard: 3, balanceAcrossTopics: false },
+      { displayLabel: "S7-1200 编程与软件应用", subjectName: "S7-1200 (含 G2)", topicNames: ["编程与软件应用"], single: 20, multiple: 14, blank: 0, easy: 18, medium: 10, hard: 6, balanceAcrossTopics: false },
+      { displayLabel: "S7-1200 通信与集成、工艺与高级功能", subjectName: "S7-1200 (含 G2)", topicNames: ["通信与集成", "工艺与高级功能"], single: 4, multiple: 4, blank: 0, easy: 4, medium: 3, hard: 1, balanceAcrossTopics: false },
+      { displayLabel: "S7-1200 维护与故障诊断", subjectName: "S7-1200 (含 G2)", topicNames: ["维护与故障诊断"], single: 6, multiple: 4, blank: 0, easy: 5, medium: 3, hard: 2, balanceAcrossTopics: false },
+    ],
+  },
+  {
+    code: "KAAS-WINCC",
+    name: "SCADA 系统操作和使用认证 WinCC（初级）",
+    description: "KAAS 官方 70 题标准蓝图（经典 WinCC V7/V8；5 大考点均 ≥10% 独立成行，40 单选 + 30 多选）",
+    rules: [
+      { displayLabel: "WinCC 软件安装与环境配置", subjectName: "经典 WinCC (V7 / V8)", topicNames: ["软件安装与环境配置"], single: 4, multiple: 3, blank: 0, easy: 4, medium: 2, hard: 1, balanceAcrossTopics: false },
+      { displayLabel: "WinCC 项目管理与运行", subjectName: "经典 WinCC (V7 / V8)", topicNames: ["项目管理与运行"], single: 8, multiple: 6, blank: 0, easy: 7, medium: 5, hard: 2, balanceAcrossTopics: false },
+      { displayLabel: "WinCC 通信与集成", subjectName: "经典 WinCC (V7 / V8)", topicNames: ["通信与集成"], single: 12, multiple: 9, blank: 0, easy: 10, medium: 7, hard: 4, balanceAcrossTopics: false },
+      { displayLabel: "WinCC 图形系统与画面动态化", subjectName: "经典 WinCC (V7 / V8)", topicNames: ["图形系统与画面动态化"], single: 12, multiple: 9, blank: 0, easy: 10, medium: 7, hard: 4, balanceAcrossTopics: false },
+      { displayLabel: "WinCC 报警与消息系统", subjectName: "经典 WinCC (V7 / V8)", topicNames: ["报警与消息系统"], single: 4, multiple: 3, blank: 0, easy: 4, medium: 2, hard: 1, balanceAcrossTopics: false },
     ],
   },
 ];
@@ -498,7 +509,7 @@ async function main() {
     throw new Error(`产品/技术对象数量应为 33，实际为 ${SUBJECTS.length}`);
   }
 
-  // 自检 5 套蓝图配额
+  // 自检预设蓝图配额
   for (const bp of PRESET_BLUEPRINTS) {
     let s = 0, m = 0, b = 0, e = 0, md = 0, h = 0;
     for (const r of bp.rules) {
@@ -631,7 +642,7 @@ async function main() {
       ]
     );
 
-    // 5. 5 套 KAAS 预设活蓝图（批量插入规则，幂等）
+    // 5. KAAS 预设活蓝图（批量插入规则，幂等）
     const existingBps = await client.query<{ id: string; code: string; rule_cnt: string }>(
       `SELECT b.id, b.code, count(r.id)::text AS rule_cnt
        FROM exam_blueprints b

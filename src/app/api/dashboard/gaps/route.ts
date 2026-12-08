@@ -98,9 +98,17 @@ export async function GET(req: NextRequest) {
       code: string;
       name: string;
       total_questions: number;
+      target_single: number;
+      target_multiple: number;
+      target_blank: number;
+      target_easy: number;
+      target_medium: number;
+      target_hard: number;
       is_preset: boolean;
     }>(`
-      SELECT id, code, name, total_questions, is_preset
+      SELECT id, code, name, total_questions,
+             target_single, target_multiple, target_blank,
+             target_easy, target_medium, target_hard, is_preset
       FROM exam_blueprints
       WHERE is_active = true AND is_archived = false
       ORDER BY is_preset DESC, code ASC
@@ -195,6 +203,9 @@ export async function GET(req: NextRequest) {
   const blueprintGaps = blueprintsRes.rows.map((bp) => {
     const bpId = Number(bp.id);
     const bpRules = rulesRes.rows.filter((r) => Number(r.blueprint_id) === bpId);
+    const allowSingle = bp.target_single > 0;
+    const allowMultiple = bp.target_multiple > 0;
+    const allowBlank = bp.target_blank > 0;
 
     const evaluatedRules = bpRules.map((rule) => {
       const sId = Number(rule.subject_id);
@@ -214,6 +225,11 @@ export async function GET(req: NextRequest) {
 
       for (const p of poolRows) {
         if (!match(p)) continue;
+        const typeAllowed =
+          (p.question_type === "single" && allowSingle) ||
+          (p.question_type === "multiple" && allowMultiple) ||
+          (p.question_type === "blank" && allowBlank);
+        if (!typeAllowed) continue;
         if (p.review_status === "pending") {
           pendingTotal += p.cnt;
           continue;
@@ -231,22 +247,28 @@ export async function GET(req: NextRequest) {
       const targetSafe = Math.ceil(needTotal * safetyMultiplier);
       const targetSingle = Math.ceil(rule.single_count * safetyMultiplier);
       const targetMultiple = Math.ceil(rule.multiple_count * safetyMultiplier);
+      const targetBlank = Math.ceil(rule.blank_count * safetyMultiplier);
       const targetEasy = Math.ceil(rule.easy_count * safetyMultiplier);
       const targetMedium = Math.ceil(rule.medium_count * safetyMultiplier);
       const targetHard = Math.ceil(rule.hard_count * safetyMultiplier);
 
       const shortages: string[] = [];
-      if (singleAvail < targetSingle) shortages.push(`单选缺 ${targetSingle - singleAvail}`);
-      if (multipleAvail < targetMultiple) shortages.push(`多选缺 ${targetMultiple - multipleAvail}`);
+      if (allowSingle && singleAvail < targetSingle) shortages.push(`单选缺 ${targetSingle - singleAvail}`);
+      if (allowMultiple && multipleAvail < targetMultiple) shortages.push(`多选缺 ${targetMultiple - multipleAvail}`);
+      if (allowBlank && blankAvail < targetBlank) shortages.push(`填空缺 ${targetBlank - blankAvail}`);
       if (easyAvail < targetEasy) shortages.push(`简单缺 ${targetEasy - easyAvail}`);
       if (mediumAvail < targetMedium) shortages.push(`普通缺 ${targetMedium - mediumAvail}`);
       if (hardAvail < targetHard) shortages.push(`困难缺 ${targetHard - hardAvail}`);
+      if (shortages.length === 0 && approvedTotal < targetSafe) {
+        shortages.push(`总计还缺 ${targetSafe - approvedTotal} 题`);
+      }
 
       let status: "critical" | "warning" | "healthy" = "healthy";
       if (
         approvedTotal < needTotal ||
-        singleAvail < rule.single_count ||
-        multipleAvail < rule.multiple_count ||
+        (allowSingle && singleAvail < rule.single_count) ||
+        (allowMultiple && multipleAvail < rule.multiple_count) ||
+        (allowBlank && blankAvail < rule.blank_count) ||
         easyAvail < rule.easy_count ||
         mediumAvail < rule.medium_count ||
         hardAvail < rule.hard_count
@@ -292,6 +314,12 @@ export async function GET(req: NextRequest) {
       code: bp.code,
       name: bp.name,
       total_questions: bp.total_questions,
+      target_single: bp.target_single,
+      target_multiple: bp.target_multiple,
+      target_blank: bp.target_blank,
+      target_easy: bp.target_easy,
+      target_medium: bp.target_medium,
+      target_hard: bp.target_hard,
       critical_rules: criticalCount,
       warning_rules: warningCount,
       rules: evaluatedRules,

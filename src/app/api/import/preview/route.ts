@@ -32,9 +32,53 @@ interface ParsedPreviewItem {
     short_code: string;
     stem: string;
     lexical_score: number;
+    option_score: number;
+    match_source: "stem" | "option" | "topic_fallback";
     ai_verdict: "duplicate" | "variant" | "distinct" | null;
     ai_reason: string;
   }>;
+  batch_dup_hits: Array<{
+    row_index: number;
+    stem: string;
+    stem_sim: number;
+    option_sim: number;
+  }>;
+  dedup_level: "clean" | "variant" | "duplicate";
+  auto_uncheck_reason: string;
+}
+
+const MIN_OPTION_SIG_LEN = 12;
+
+function buildSortedOptionSig(texts: string[]): string {
+  return texts
+    .map((t) => t.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, ""))
+    .filter(Boolean)
+    .sort()
+    .join("");
+}
+
+function buildTrigrams(s: string): Set<string> {
+  const padded = `  ${s} `;
+  const set = new Set<string>();
+  for (let i = 0; i < padded.length - 2; i++) {
+    set.add(padded.slice(i, i + 3));
+  }
+  return set;
+}
+
+function trigramSim(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const t of a) {
+    if (b.has(t)) inter++;
+  }
+  return inter / (a.size + b.size - inter);
+}
+
+function isMostlyEnglish(text: string): boolean {
+  const latin = (text.match(/[a-zA-Z]/g) || []).length;
+  const cjk = (text.match(/[\u4e00-\u9fa5]/g) || []).length;
+  return latin >= 12 && latin / Math.max(1, latin + cjk) >= 0.4;
 }
 
 function parseDiff(raw: string, fallback: "easy" | "medium" | "hard"): "easy" | "medium" | "hard" {
@@ -220,6 +264,9 @@ export async function POST(req: NextRequest) {
           internal_note: cur.note,
           errors: [],
           dedup_hits: [],
+          batch_dup_hits: [],
+          dedup_level: "clean",
+          auto_uncheck_reason: "",
         });
         cur = null;
       };
@@ -325,71 +372,296 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Batch lexical dedup (pg_trgm) + blocked/retired check + optional AI judge on top candidates
-    let aiJudgedCount = 0;
-    for (const item of items) {
-      const norm = normalizeStem(item.stem);
+    // 1. 批内自查（同一份 Word 内部两两比对：题干 >= 40% 或 选项排序合并 >= 40%）
+    const normStems = items.map((it) => normalizeStem(it.stem));
+    const stemTrgms = normStems.map((s) => (s.length >= 4 ? buildTrigrams(s) : new Set<string>()));
+    const optSigs = items.map((it) =>
+      it.question_type === "blank"
+        ? ""
+        : buildSortedOptionSig(it.options.map((o) => o.option_text))
+    );
+    const optTrgms = optSigs.map((s) =>
+      s.length >= MIN_OPTION_SIG_LEN ? buildTrigrams(s) : new Set<string>()
+    );
+
+    for (let i = 1; i < items.length; i++) {
+      for (let k = 0; k < i; k++) {
+        const sSim =
+          normStems[i] && normStems[i] === normStems[k]
+            ? 1
+            : trigramSim(stemTrgms[i], stemTrgms[k]);
+        const oSim =
+          optSigs[i].length >= MIN_OPTION_SIG_LEN && optSigs[k].length >= MIN_OPTION_SIG_LEN
+            ? optSigs[i] === optSigs[k]
+              ? 1
+              : trigramSim(optTrgms[i], optTrgms[k])
+            : 0;
+        if (sSim >= 0.4 || oSim >= 0.4) {
+          items[i].batch_dup_hits.push({
+            row_index: items[k].row_index,
+            stem: items[k].stem,
+            stem_sim: Number(sSim.toFixed(3)),
+            option_sim: Number(oSim.toFixed(3)),
+          });
+        }
+      }
+      items[i].batch_dup_hits.sort(
+        (a, b) => Math.max(b.stem_sim, b.option_sim) - Math.max(a.stem_sim, a.option_sim)
+      );
+    }
+
+    // 2. 现库宽双路召回（题干 >= 18% + 选项排序合并 >= 25%，外加全英文题同考点兜底）+ 黑名单硬拦截
+    const dbOptionsSummaryByHitKey = new Map<string, string>();
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      const norm = normStems[idx];
       if (!norm) continue;
       const blockedMatches = await findBlockedMatches(norm);
       const hardBlock = blockedMatches.find((m) => m.should_hard_block);
       if (hardBlock) {
         item.errors.push(hardBlock.message);
       }
-      if (norm.length < 4) continue;
+
+      const optSig = optSigs[idx];
+      const hasOptSig = optSig.length >= MIN_OPTION_SIG_LEN;
+      if (norm.length < 2 && !hasOptSig) continue;
+
       const dRes = await query<{
         id: string;
         short_code: string;
         stem: string;
         lexical_score: number;
+        option_score: number;
+        options_summary: string;
       }>(
-        `SELECT id, short_code, stem, similarity(normalized_stem, $1)::float8 AS lexical_score
-         FROM questions
-         WHERE review_status <> 'retired'
-           AND (normalized_stem = $1 OR similarity(normalized_stem, $1) >= 0.32)
-         ORDER BY similarity(normalized_stem, $1) DESC
-         LIMIT 5`,
-        [norm]
+        `WITH base AS (
+           SELECT q.id, q.short_code, q.stem,
+                  similarity(q.normalized_stem, $1)::float8 AS lexical_score,
+                  CASE
+                    WHEN $3::boolean THEN COALESCE((
+                      SELECT similarity(
+                        string_agg(
+                          regexp_replace(lower(o.option_text), '[^a-z0-9\\u4e00-\\u9fa5]+', '', 'g'),
+                          '' ORDER BY regexp_replace(lower(o.option_text), '[^a-z0-9\\u4e00-\\u9fa5]+', '', 'g')
+                        ),
+                        $2
+                      )::float8
+                      FROM question_options o
+                      WHERE o.question_id = q.id AND trim(o.option_text) <> ''
+                      HAVING length(
+                        string_agg(regexp_replace(lower(o.option_text), '[^a-z0-9\\u4e00-\\u9fa5]+', '', 'g'), '')
+                      ) >= ${MIN_OPTION_SIG_LEN}
+                    ), 0)
+                    ELSE 0
+                  END AS option_score,
+                  COALESCE((
+                    SELECT string_agg(o.option_label || ':' || left(o.option_text, 60), ' / ' ORDER BY o.sort_order)
+                    FROM question_options o WHERE o.question_id = q.id
+                  ), '') AS options_summary
+           FROM questions q
+           WHERE q.review_status <> 'retired'
+             AND (
+               q.normalized_stem = $1
+               OR similarity(q.normalized_stem, $1) >= 0.18
+               OR $3::boolean
+             )
+         )
+         SELECT id, short_code, stem, lexical_score, option_score, options_summary
+         FROM base
+         WHERE lexical_score >= 0.18
+            OR ($3::boolean AND option_score >= 0.25)
+         ORDER BY GREATEST(lexical_score, option_score) DESC
+         LIMIT 6`,
+        [norm, optSig, hasOptSig]
       );
-      item.dedup_hits = dRes.rows.map((r) => ({
-        id: Number(r.id),
-        short_code: r.short_code,
-        stem: r.stem,
-        lexical_score: Number(r.lexical_score.toFixed(3)),
-        ai_verdict: null,
-        ai_reason: "",
-      }));
 
-      if (useAiDedup && item.dedup_hits.length > 0 && aiJudgedCount < 8) {
-        aiJudgedCount++;
-        const aiOut = await runSemanticDedupJudge(
-          item.stem,
-          item.options.map((o) => `${o.option_label}:${o.option_text.slice(0, 20)}`).join(" / "),
-          item.dedup_hits.map((h) => ({
-            id: h.id,
-            short_code: h.short_code,
-            stem: h.stem,
-            options_summary: "",
-          }))
+      item.dedup_hits = dRes.rows.map((r) => {
+        const lex = Number(r.lexical_score.toFixed(3));
+        const opt = Number(r.option_score.toFixed(3));
+        dbOptionsSummaryByHitKey.set(`${item.row_index}:${r.id}`, r.options_summary);
+        return {
+          id: Number(r.id),
+          short_code: r.short_code,
+          stem: r.stem,
+          lexical_score: lex,
+          option_score: opt,
+          match_source: opt > lex ? "option" : "stem",
+          ai_verdict: null,
+          ai_reason: "",
+        };
+      });
+
+      // 全英文题同考点兜底：若双路词法均 0 命中且题干为英文，拉取同产品/同考点旧题供 AI 跨语言比对
+      if (
+        item.dedup_hits.length === 0 &&
+        useAiDedup &&
+        item.errors.length === 0 &&
+        item.subject_id &&
+        isMostlyEnglish(item.stem)
+      ) {
+        const fbRes = await query<{
+          id: string;
+          short_code: string;
+          stem: string;
+          options_summary: string;
+        }>(
+          `SELECT q.id, q.short_code, q.stem,
+                  COALESCE((
+                    SELECT string_agg(o.option_label || ':' || left(o.option_text, 60), ' / ' ORDER BY o.sort_order)
+                    FROM question_options o WHERE o.question_id = q.id
+                  ), '') AS options_summary
+           FROM questions q
+           WHERE q.review_status <> 'retired'
+             AND q.subject_id = $1
+             ${item.topic_id ? "AND q.topic_id = $2" : ""}
+           ORDER BY q.id DESC
+           LIMIT 6`,
+          item.topic_id ? [item.subject_id, item.topic_id] : [item.subject_id]
         );
-        if (aiOut.ai_used) {
-          for (const h of item.dedup_hits) {
-            const j = aiOut.judgments.get(h.id);
-            if (j) {
-              h.ai_verdict = j.verdict;
-              h.ai_reason = j.reason;
+        item.dedup_hits = fbRes.rows.map((r) => {
+          dbOptionsSummaryByHitKey.set(`${item.row_index}:${r.id}`, r.options_summary);
+          return {
+            id: Number(r.id),
+            short_code: r.short_code,
+            stem: r.stem,
+            lexical_score: 0,
+            option_score: 0,
+            match_source: "topic_fallback",
+            ai_verdict: null,
+            ai_reason: "",
+          };
+        });
+      }
+    }
+
+    // 3. AI 语义判官（批量导入专用：全量把关 + 省 Token 过滤精确重复 + 5 路并发）
+    const aiEligible = items.filter((item) => {
+      if (!useAiDedup || item.errors.length > 0 || item.dedup_hits.length === 0) return false;
+      // 已经 >= 95% 精确同题干/同选项的跳过 AI（0 Token 本地直判重复）
+      const topHit = item.dedup_hits[0];
+      if (topHit && (topHit.lexical_score >= 0.95 || (topHit.option_score >= 0.95 && topHit.lexical_score >= 0.6))) {
+        return false;
+      }
+      // 已命中批内高重复的跳过 AI
+      const topBatch = item.batch_dup_hits[0];
+      if (topBatch && (topBatch.stem_sim >= 0.85 || topBatch.option_sim >= 0.85)) {
+        return false;
+      }
+      return true;
+    }).slice(0, 150);
+
+    let aiSucceededCount = 0;
+    let aiFallbackReason: string | null = null;
+    let aiModelUsed: string | null = null;
+
+    if (aiEligible.length > 0) {
+      const CONCURRENCY = 5;
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < aiEligible.length) {
+          const currentIdx = cursor++;
+          const item = aiEligible[currentIdx];
+          const aiOut = await runSemanticDedupJudge(
+            item.stem,
+            item.options
+              .filter((o) => o.option_text.trim())
+              .map((o) => `${o.option_label}:${o.option_text.slice(0, 60)}`)
+              .join(" / "),
+            item.dedup_hits.map((h) => ({
+              id: h.id,
+              short_code: h.short_code,
+              stem: h.stem,
+              options_summary: dbOptionsSummaryByHitKey.get(`${item.row_index}:${h.id}`) || "",
+            }))
+          );
+          if (aiOut.ai_used) {
+            aiSucceededCount++;
+            if (aiOut.ai_model) aiModelUsed = aiOut.ai_model;
+            for (const h of item.dedup_hits) {
+              const j = aiOut.judgments.get(h.id);
+              if (j) {
+                h.ai_verdict = j.verdict;
+                h.ai_reason = j.reason;
+              }
             }
+            const verdictRank: Record<string, number> = { duplicate: 0, variant: 1, distinct: 2 };
+            item.dedup_hits.sort((a, b) => {
+              const ra = a.ai_verdict ? verdictRank[a.ai_verdict] : 3;
+              const rb = b.ai_verdict ? verdictRank[b.ai_verdict] : 3;
+              if (ra !== rb) return ra - rb;
+              return Math.max(b.lexical_score, b.option_score) - Math.max(a.lexical_score, a.option_score);
+            });
+            // 过滤掉英文同考点兜底且 AI 判定完全无关的条目，保持界面干净
+            item.dedup_hits = item.dedup_hits.filter(
+              (h) => !(h.match_source === "topic_fallback" && h.ai_verdict === "distinct")
+            );
+          } else if (!aiFallbackReason && aiOut.fallback_reason) {
+            aiFallbackReason = aiOut.fallback_reason;
           }
         }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, aiEligible.length) }, () => runWorker())
+      );
+    }
+
+    // 4. 三态分流（红 duplicate 自动取消勾选 / 黄 variant 提醒 / 绿 clean 放行）
+    for (const item of items) {
+      const topBatch = item.batch_dup_hits[0];
+      const aiDup = item.dedup_hits.find((h) => h.ai_verdict === "duplicate");
+      const aiVar = item.dedup_hits.find((h) => h.ai_verdict === "variant");
+      const unjudgedHigh = item.dedup_hits.find(
+        (h) =>
+          h.ai_verdict === null &&
+          (h.lexical_score >= 0.75 || h.option_score >= 0.75)
+      );
+      const unjudgedMid = item.dedup_hits.find(
+        (h) =>
+          h.ai_verdict === null &&
+          (h.lexical_score >= 0.35 || h.option_score >= 0.4)
+      );
+
+      if (topBatch && (topBatch.stem_sim >= 0.8 || topBatch.option_sim >= 0.8)) {
+        item.dedup_level = "duplicate";
+        const pct = Math.round(Math.max(topBatch.stem_sim, topBatch.option_sim) * 100);
+        const dim = topBatch.option_sim > topBatch.stem_sim ? "选项" : "题干";
+        item.auto_uncheck_reason = `与本批第 ${topBatch.row_index} 题高度重复（${dim} ${pct}%）`;
+      } else if (aiDup) {
+        item.dedup_level = "duplicate";
+        item.auto_uncheck_reason = `AI 判定与 ${aiDup.short_code} 高度重复${aiDup.ai_reason ? `（${aiDup.ai_reason}）` : ""}`;
+      } else if (unjudgedHigh) {
+        item.dedup_level = "duplicate";
+        const pct = Math.round(Math.max(unjudgedHigh.lexical_score, unjudgedHigh.option_score) * 100);
+        const dim = unjudgedHigh.option_score > unjudgedHigh.lexical_score ? "选项" : "题干";
+        item.auto_uncheck_reason = `与现库 ${unjudgedHigh.short_code} 高度相似（${dim} ${pct}%）`;
+      } else if (aiVar || topBatch || unjudgedMid) {
+        item.dedup_level = "variant";
+      } else {
+        item.dedup_level = "clean";
       }
     }
 
     const validCount = items.filter((i) => i.errors.length === 0).length;
+    const duplicateCount = items.filter((i) => i.errors.length === 0 && i.dedup_level === "duplicate").length;
+    const variantCount = items.filter((i) => i.errors.length === 0 && i.dedup_level === "variant").length;
+    const cleanCount = items.filter((i) => i.errors.length === 0 && i.dedup_level === "clean").length;
+
     return NextResponse.json({
       filename: fileName,
       format: lowerName.endsWith(".docx") ? "word" : "excel",
       total: items.length,
       valid_count: validCount,
       invalid_count: items.length - validCount,
+      clean_count: cleanCount,
+      variant_count: variantCount,
+      duplicate_count: duplicateCount,
+      ai_summary: {
+        enabled: useAiDedup,
+        called_count: aiEligible.length,
+        succeeded_count: aiSucceededCount,
+        model: aiModelUsed,
+        fallback_reason: aiFallbackReason,
+      },
       items,
     });
   } catch (err) {

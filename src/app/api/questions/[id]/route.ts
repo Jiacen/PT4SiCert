@@ -31,6 +31,8 @@ const updateQuestionSchema = z.object({
   mutex_group_id: z.number().int().positive().nullable().optional(),
   review_status: z.enum(["draft", "pending", "approved", "needs_revision", "retired"]).optional(),
   revision_comment: z.string().max(1000).optional(),
+  expected_updated_at: z.string().optional(),
+  force_overwrite: z.boolean().optional().default(false),
 });
 
 export async function GET(
@@ -448,10 +450,21 @@ export async function PATCH(
 
     const subjectChanged = Number(existing.subject_id) !== d.subject_id;
     let finalShortCode = existing.short_code;
+    let nextUpdatedAt = "";
 
     await withTransaction(async (client) => {
-      const locked = await client.query<{ content_version: number; row_version: string }>(
-        `SELECT content_version, xmin::text AS row_version FROM questions WHERE id = $1 FOR UPDATE`,
+      const locked = await client.query<{
+        content_version: number;
+        row_version: string;
+        updated_at: string;
+        updated_by_name: string | null;
+      }>(
+        `SELECT q.content_version, q.xmin::text AS row_version, q.updated_at,
+                u.display_name AS updated_by_name
+         FROM questions q
+         LEFT JOIN users u ON u.id = q.updated_by
+         WHERE q.id = $1
+         FOR UPDATE OF q`,
         [qId]
       );
       if (
@@ -459,7 +472,38 @@ export async function PATCH(
         locked.rows[0].row_version !== existing.row_version ||
         Number(locked.rows[0].content_version || 1) !== Number(existing.content_version || 1)
       ) {
-        throw Object.assign(new Error("题目刚被他人更新，请刷新页面后重新编辑"), { status: 409 });
+        throw Object.assign(new Error("题目刚被他人更新，请刷新页面后重新编辑"), {
+          status: 409,
+          conflict: {
+            updated_by_name: locked.rows[0]?.updated_by_name || "其他用户",
+            updated_at: locked.rows[0]?.updated_at || new Date().toISOString(),
+          },
+        });
+      }
+      if (!d.force_overwrite && d.expected_updated_at) {
+        const dbMs = new Date(locked.rows[0].updated_at).getTime();
+        const expMs = new Date(d.expected_updated_at).getTime();
+        if (Number.isFinite(dbMs) && Number.isFinite(expMs) && Math.abs(dbMs - expMs) > 500) {
+          const who = locked.rows[0].updated_by_name || "其他用户";
+          const timeStr = new Date(locked.rows[0].updated_at).toLocaleTimeString("zh-CN", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            timeZone: "Asia/Shanghai",
+          });
+          throw Object.assign(
+            new Error(
+              `该题刚刚已被 ${who}（${timeStr}）修改，为避免覆盖对方内容，请先刷新查看最新版本。`
+            ),
+            {
+              status: 409,
+              conflict: {
+                updated_by_name: who,
+                updated_at: locked.rows[0].updated_at,
+              },
+            }
+          );
+        }
       }
 
       let nextLegacyKeywords = existing.legacy_keywords || "";
@@ -486,7 +530,7 @@ export async function PATCH(
         );
       }
 
-      await client.query(
+      const updRes = await client.query<{ updated_at: string }>(
         `UPDATE questions
          SET subject_id = $1,
              topic_id = $2,
@@ -525,7 +569,8 @@ export async function PATCH(
              END,
              updated_at = now(),
              updated_by = $16
-         WHERE id = $17`,
+         WHERE id = $17
+         RETURNING updated_at`,
         [
           d.subject_id,
           d.topic_id,
@@ -581,8 +626,11 @@ export async function PATCH(
       const editSummary = `编辑题目 ${finalShortCode}${
         subjectChanged ? `（产品变更，短编号由 ${existing.short_code} 更新为 ${finalShortCode}）` : ""
       }${substantiveChanged ? `（内容版本 v${nextContentVersion}）` : ""}${
+        d.force_overwrite ? "（确认覆盖保存）" : ""
+      }${
         resolveDisputeOnApprove ? "；保存并审核通过" : ""
       }${autoRevertedToPending ? "；作者修改已审核题，自动退回待审核" : ""}`;
+      nextUpdatedAt = updRes.rows[0]?.updated_at || new Date().toISOString();
       await client.query(
         `INSERT INTO question_audit_logs (question_id, actor_id, action, summary)
          VALUES ($1, $2, 'edit', $3)`,
@@ -597,11 +645,15 @@ export async function PATCH(
       review_status: nextStatus,
       content_version: nextContentVersion,
       auto_reverted_to_pending: autoRevertedToPending,
+      updated_at: nextUpdatedAt,
     });
   } catch (err) {
-    const status = (err as { status?: number })?.status;
-    if (status) {
-      return NextResponse.json({ error: (err as Error).message }, { status });
+    const e = err as Error & { status?: number; conflict?: Record<string, unknown> };
+    if (e.status) {
+      return NextResponse.json(
+        { error: e.message, ...(e.conflict ? { conflict: e.conflict } : {}) },
+        { status: e.status }
+      );
     }
     console.error("Update question error:", err);
     return NextResponse.json({ error: "保存题目失败" }, { status: 500 });

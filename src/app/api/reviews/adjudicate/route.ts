@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
   const currentId = parseSafeInt(searchParams.get("current_id"), 0, 0, 100000000);
   const page = parseSafeInt(searchParams.get("page"), 1, 1, 100000);
   const pageSize = parseSafeInt(searchParams.get("page_size"), 25, 10, 50);
+  const rawSort = searchParams.get("sort") || "";
   const offset = (page - 1) * pageSize;
 
   if (mode === "blocked") {
@@ -91,7 +92,11 @@ export async function GET(req: NextRequest) {
       ? `q.review_status = 'retired'`
       : `q.has_unresolved_dispute = true AND q.review_status <> 'retired'`;
   const orderBy =
-    tab === "pending"
+    rawSort === "short_code_asc"
+      ? `q.short_code ASC, q.id ASC`
+      : rawSort === "short_code_desc"
+      ? `q.short_code DESC, q.id DESC`
+      : tab === "pending"
       ? `q.good_count DESC, q.updated_at DESC, q.id DESC`
       : `q.updated_at DESC, q.id DESC`;
 
@@ -350,7 +355,7 @@ export async function POST(req: NextRequest) {
 
         let blockedAdded = 0;
         for (const r of deletableRows) {
-          if (r.normalized_stem && r.normalized_stem.length >= 4) {
+          if (r.normalized_stem) {
             const parsedReason = parseRetireReason(r.revision_comment);
             const reasonText = (r.revision_comment || "").trim() || formatRetireReason(parsedReason.reason_type, "");
             await client.query(
@@ -361,8 +366,18 @@ export async function POST(req: NextRequest) {
                ON CONFLICT (normalized_stem) DO UPDATE
                  SET original_short_code = EXCLUDED.original_short_code,
                      stem_preview = EXCLUDED.stem_preview,
-                     reason_type = EXCLUDED.reason_type,
-                     reason_text = EXCLUDED.reason_text,
+                     reason_type = CASE
+                       WHEN blocked_question_stems.reason_type IN ('out_of_scope', 'outdated', 'defective')
+                            AND EXCLUDED.reason_type NOT IN ('out_of_scope', 'outdated', 'defective')
+                       THEN blocked_question_stems.reason_type
+                       ELSE EXCLUDED.reason_type
+                     END,
+                     reason_text = CASE
+                       WHEN blocked_question_stems.reason_type IN ('out_of_scope', 'outdated', 'defective')
+                            AND EXCLUDED.reason_type NOT IN ('out_of_scope', 'outdated', 'defective')
+                       THEN blocked_question_stems.reason_text
+                       ELSE EXCLUDED.reason_text
+                     END,
                      blocked_by = EXCLUDED.blocked_by,
                      created_at = now()`,
               [

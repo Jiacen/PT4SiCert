@@ -99,13 +99,17 @@ const ADJ_TAB_LABEL: Record<string, string> = {
   retired: "已停用",
 };
 
-function parseAdjudicateParams(fromHref: string): { tab: string; groupId: number } | null {
+function parseAdjudicateParams(
+  fromHref: string
+): { tab: string; groupId: number; sort: string } | null {
   const [pathOnly, qs] = fromHref.split("?");
   if (pathOnly !== "/review/adjudicate") return null;
   const sp = new URLSearchParams(qs || "");
   const tab = sp.get("tab") || "auto";
   const g = Number(sp.get("group_id") || "0");
-  return { tab, groupId: Number.isInteger(g) && g > 0 ? g : 0 };
+  const rawSort = sp.get("sort") || "";
+  const sort = rawSort === "short_code_asc" || rawSort === "short_code_desc" ? rawSort : "";
+  return { tab, groupId: Number.isInteger(g) && g > 0 ? g : 0, sort };
 }
 
 function resolveBackTarget(rawFrom: string | null): { href: string; label: string; isAdjudicate: boolean } {
@@ -244,6 +248,7 @@ function QuestionDetailInner() {
       sp.set("mode", "context");
       sp.set("tab", adj.tab);
       if (adj.groupId > 0) sp.set("group_id", String(adj.groupId));
+      if (adj.sort) sp.set("sort", adj.sort);
       sp.set("current_id", String(qId));
       const res = await fetch(`/api/reviews/adjudicate?${sp.toString()}`);
       if (!res.ok) return;
