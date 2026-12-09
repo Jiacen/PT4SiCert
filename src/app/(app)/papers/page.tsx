@@ -186,7 +186,11 @@ export default function PapersPage() {
               </tr>
             ) : (
               visiblePapers.map((p) => {
-                const st = STATUS_META[p.status] || STATUS_META.draft;
+                const pilotAllDone =
+                  p.status === "piloting" && p.pilot_total > 0 && p.pilot_done >= p.pilot_total;
+                const st = pilotAllDone
+                  ? { label: "试做完成", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" }
+                  : STATUS_META[p.status] || STATUS_META.draft;
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3 font-mono font-semibold text-[#007a7c]">

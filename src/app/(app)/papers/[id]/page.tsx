@@ -304,7 +304,14 @@ export default function PaperDetailPage() {
           <div className="text-xs text-slate-500 mt-1 space-x-3">
             <span>共 {items.length} 题（单 {singleCnt} / 多 {multiCnt} / 填 {blankCnt}）</span>
             <span>难度（简 {easyCnt} / 普 {medCnt} / 难 {hardCnt}）</span>
-            <span>状态：{STATUS_LBL[paper.status] || paper.status}</span>
+            <span>
+              状态：
+              {paper.status === "piloting" &&
+              pilot_runs.length > 0 &&
+              pilot_runs.every((r) => r.status === "completed")
+                ? "试做完成"
+                : STATUS_LBL[paper.status] || paper.status}
+            </span>
           </div>
         </div>
 
