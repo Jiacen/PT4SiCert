@@ -112,6 +112,7 @@ export default function PaperDetailPage() {
   const [canExport, setCanExport] = useState(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [testerId, setTesterId] = useState<number>(0);
+  const [assigningPilot, setAssigningPilot] = useState(false);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
@@ -134,7 +135,6 @@ export default function PaperDetailPage() {
       setUsers(dData.users || []);
       setCanExport(hasPermission(meData.user, "paper:export"));
       setIsSuperAdmin(Boolean(meData.user?.is_super_admin));
-      if (dData.users?.length > 0 && testerId === 0) setTesterId(dData.users[0].id);
     } finally {
       setLoading(false);
     }
@@ -197,20 +197,30 @@ export default function PaperDetailPage() {
   }
 
   async function assignPilot() {
-    if (!testerId) return;
+    if (!testerId || assigningPilot) return;
+    const chosenUser = users.find((u) => u.id === testerId);
     setFeedback(null);
-    const res = await fetch("/api/pilot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paper_id: paperId, tester_id: testerId }),
-    });
-    const body = await res.json();
-    if (!res.ok) {
-      setFeedback({ type: "err", text: body.error || "指派试做失败" });
-      return;
+    setAssigningPilot(true);
+    try {
+      const res = await fetch("/api/pilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paper_id: paperId, tester_id: testerId }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: "err", text: body.error || "指派试做失败" });
+        return;
+      }
+      setTesterId(0);
+      setFeedback({
+        type: "ok",
+        text: `已指派给「${chosenUser?.display_name || "所选老师"}」，对方可在「考前试做」开始作答`,
+      });
+      await loadDetail();
+    } finally {
+      setAssigningPilot(false);
     }
-    setFeedback({ type: "ok", text: "已指派考前试做任务，被指派人可在「考前试做」开始作答" });
-    await loadDetail();
   }
 
   async function openSwap(item: PaperItem) {
@@ -387,6 +397,7 @@ export default function PaperDetailPage() {
               onChange={(e) => setTesterId(Number(e.target.value))}
               className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
             >
+              <option value={0}>请选择试做老师...</option>
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.display_name}
@@ -395,9 +406,10 @@ export default function PaperDetailPage() {
             </select>
             <button
               onClick={assignPilot}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+              disabled={!testerId || assigningPilot}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <UserPlus className="w-3.5 h-3.5" /> 指派试做验卷
+              <UserPlus className="w-3.5 h-3.5" /> {assigningPilot ? "指派中..." : "指派试做验卷"}
             </button>
           </div>
         </div>

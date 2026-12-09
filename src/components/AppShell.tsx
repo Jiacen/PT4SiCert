@@ -25,7 +25,14 @@ import {
   X,
 } from "lucide-react";
 import type { SessionUser } from "@/lib/auth";
-import { hasAnyPermission, hasPermission } from "@/lib/permissions";
+import {
+  canAccessRoute,
+  getDefaultHomePath,
+  getRoleDefinition,
+  getUserRole,
+  hasAnyPermission,
+  hasPermission,
+} from "@/lib/permissions";
 
 interface AppShellProps {
   user: SessionUser;
@@ -361,7 +368,37 @@ export default function AppShell({ user, children }: AppShellProps) {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <main className="flex-1 p-6 max-w-[1600px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-6 max-w-[1600px] w-full mx-auto">
+          {canAccessRoute(user, pathname) ? (
+            children
+          ) : (
+            <div className="max-w-xl mx-auto mt-12 bg-white border border-rose-200 rounded-xl shadow-sm p-7 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-full bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5 text-rose-600" />
+                </div>
+                <div className="space-y-1">
+                  <h1 className="text-base font-semibold text-slate-900">无权访问此页面</h1>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    您当前的岗位角色为{" "}
+                    <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200 bg-slate-50 font-medium text-slate-800">
+                      {getRoleDefinition(getUserRole(user)).label}
+                    </span>{" "}
+                    ，无权访问当前路径（<code className="text-slate-700">{pathname}</code>）。如需开通相关权限，请联系超级管理员。
+                  </p>
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <Link
+                  href={getDefaultHomePath(user)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#007a7c] hover:bg-[#005c5e] text-white text-xs font-medium"
+                >
+                  返回我的工作台
+                </Link>
+              </div>
+            </div>
+          )}
+        </main>
       </div>
 
       {pwdOpen && (

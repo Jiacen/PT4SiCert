@@ -20,6 +20,10 @@ next-env.d.ts
 local_private_media/
 private_media/
 
+# Private internal deployment manual (contains real server/credentials, never commit!)
+docs/SiCert_阿里云部署运维手册_内部完整版.pdf
+docs/*内部完整版*.pdf
+
 # Prevent accidental commit of exam data / exports / backups
 *.xlsx
 *.xls

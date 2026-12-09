@@ -175,3 +175,59 @@ export function getDefaultHomePath(
   if (role === "reviewer") return "/review";
   return "/questions";
 }
+
+/**
+ * 统一的页面级路由访问权限守卫（与侧边栏菜单与后端 API 权限严格同源）。
+ * 在 AppShell 渲染子页面之前同步拦截，避免低权限用户直达 URL 时渲染页面壳或触发多余 403 请求。
+ */
+export function canAccessRoute(
+  user: { is_super_admin: boolean; permissions: string[] } | null | undefined,
+  pathname: string
+): boolean {
+  if (!user) return false;
+  const role = getUserRole(user);
+  if (role === "super_admin") return true;
+
+  const p = pathname.split("?")[0].replace(/\/+$/, "") || "/";
+  if (p === "/") return true;
+  if (p === "/dashboard" || p.startsWith("/dashboard/")) {
+    return hasPermission(user, "analytics:manage");
+  }
+  if (p === "/admin" || p.startsWith("/admin/")) {
+    return false;
+  }
+  if (p === "/backup" || p.startsWith("/backup/")) {
+    return false;
+  }
+  if (p === "/blueprints" || p.startsWith("/blueprints/")) {
+    return hasPermission(user, "paper:manage");
+  }
+  if (p === "/papers" || p.startsWith("/papers/")) {
+    return hasAnyPermission(user, ["paper:manage", "paper:export"]);
+  }
+  if (p === "/review/adjudicate" || p.startsWith("/review/adjudicate/")) {
+    return hasPermission(user, "review:adjudicate");
+  }
+  if (p === "/review" || p.startsWith("/review/")) {
+    return hasPermission(user, "review:vote");
+  }
+  if (p === "/pilot" || p.startsWith("/pilot/")) {
+    return hasPermission(user, "paper:pilot");
+  }
+  if (p === "/questions/new" || p.startsWith("/questions/new/")) {
+    return hasPermission(user, "question:create_own");
+  }
+  if (p === "/questions" || p.startsWith("/questions/")) {
+    return hasPermission(user, "question:view_all");
+  }
+  if (p === "/import" || p.startsWith("/import/")) {
+    return hasPermission(user, "question:import");
+  }
+  if (p === "/my-revisions" || p.startsWith("/my-revisions/")) {
+    return hasPermission(user, "question:create_own");
+  }
+  if (p === "/mutex-groups" || p.startsWith("/mutex-groups/")) {
+    return hasPermission(user, "question:view_all");
+  }
+  return true;
+}
