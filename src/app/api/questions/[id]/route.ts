@@ -66,6 +66,7 @@ export async function GET(
     external_author_name: string;
     legacy_keywords: string;
     author_id: string;
+    created_by?: string | null;
     author_name: string;
     review_status: string;
     is_locked: boolean;
@@ -226,6 +227,7 @@ export async function GET(
       subject_id: Number(row.subject_id),
       topic_id: Number(row.topic_id),
       author_id: Number(row.author_id),
+      created_by: row.created_by ? Number(row.created_by) : null,
       content_version: Number(row.content_version || 1),
       mutex_group_id: row.mutex_group_id ? Number(row.mutex_group_id) : null,
       stem_media_ids: (row.stem_media_ids || []).map(Number),
@@ -264,7 +266,7 @@ export async function GET(
         hasPermission(auth.user, "review:vote") &&
         row.review_status !== "draft" &&
         row.review_status !== "retired" &&
-        (auth.user.is_super_admin || Number(row.author_id) !== auth.user.id),
+        (auth.user.is_super_admin || !row.created_by || Number(row.created_by) !== auth.user.id),
       performance: {
         sample_count: sampleCount,
         avg_score_rate_pct: avgScoreRatePct,

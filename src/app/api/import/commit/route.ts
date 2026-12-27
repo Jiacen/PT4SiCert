@@ -132,8 +132,8 @@ export async function POST(req: NextRequest) {
           `INSERT INTO questions (
              short_code, subject_id, topic_id, question_type, difficulty,
              stem, stem_media_ids, normalized_stem, correct_answer, analysis,
-             internal_note, external_author_name, author_id, review_status, updated_by
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint[],$8,$9,$10,$11,$12,$13,$14,$13)
+             internal_note, external_author_name, author_id, created_by, review_status, updated_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint[],$8,$9,$10,$11,$12,$13,$13,$14,$13)
            RETURNING id`,
           [
             shortCode,

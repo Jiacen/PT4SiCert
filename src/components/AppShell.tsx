@@ -22,6 +22,7 @@ import {
   PlayCircle,
   Archive,
   KeyRound,
+  HelpCircle,
   X,
 } from "lucide-react";
 import type { SessionUser } from "@/lib/auth";
@@ -272,14 +273,18 @@ export default function AppShell({ user, children }: AppShellProps) {
   return (
     <div className="min-h-screen flex bg-[#f4f6f8]">
       <aside className="w-56 shrink-0 bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800">
-        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-800">
-          <div className="w-7 h-7 rounded bg-[#009999] flex items-center justify-center font-bold text-xs text-white">
+        <Link
+          href={getDefaultHomePath(user)}
+          title="返回我的默认首页"
+          className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-800 hover:bg-slate-800/70 transition-colors"
+        >
+          <div className="w-7 h-7 rounded bg-[#009999] flex items-center justify-center font-bold text-xs text-white shrink-0">
             SC
           </div>
           <div className="min-w-0">
             <div className="text-sm font-semibold tracking-wide truncate">SiCert 题库系统</div>
           </div>
-        </div>
+        </Link>
 
         <nav className="flex-1 py-3 px-2.5 space-y-4 overflow-y-auto">
           {navGroups.map((group, gIdx) => (
@@ -331,6 +336,20 @@ export default function AppShell({ user, children }: AppShellProps) {
             </div>
           ))}
         </nav>
+
+        <div className="px-2.5 py-2 border-t border-slate-800/80">
+          <Link
+            href="/guide"
+            className={`flex items-center gap-2.5 px-3 py-1.5 rounded text-sm transition-colors ${
+              pathname === "/guide" || pathname.startsWith("/guide/")
+                ? "bg-[#007a7c] text-white font-medium"
+                : "text-slate-300 hover:bg-slate-800 hover:text-white"
+            }`}
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <span className="truncate">用户使用手册</span>
+          </Link>
+        </div>
 
         <div className="p-3 border-t border-slate-800">
           <div className="flex items-center justify-between gap-2">

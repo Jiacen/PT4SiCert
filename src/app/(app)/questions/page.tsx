@@ -317,7 +317,7 @@ function QuestionsInner() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">题库管理</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            支持短编号（如 Q-1200-0001）与全文秒查、多维筛选、批量指派提交人与锁定防误改
+            支持短编号（如 Q-1200-0001）与全文秒查、多维筛选、批量指派维护责任人与锁定防误改
           </p>
         </div>
         {perms.canCreate && (
@@ -497,7 +497,7 @@ function QuestionsInner() {
           <span className="font-medium">
             {selectedIds.length > 0
               ? `已勾选 ${selectedIds.length} 题`
-              : "可按当前筛选产品一键批量指派提交人"}
+              : "按当前产品批量指派维护/审校责任人（对方可在众评中刷题并编辑改题）"}
           </span>
 
           {perms.canManage && (
@@ -519,7 +519,7 @@ function QuestionsInner() {
                     selectedIds.length > 0
                       ? { action: "reassign_author", question_ids: selectedIds, author_id: batchAuthorId }
                       : { action: "reassign_author", subject_id: Number(subjectId), author_id: batchAuthorId },
-                    "已批量指派提交人"
+                    "已批量指派维护责任人"
                   )
                 }
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#007a7c] hover:bg-[#009999] cursor-pointer"

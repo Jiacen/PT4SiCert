@@ -37,12 +37,15 @@ interface ReviewQuestion {
   analysis: string;
   analysis_media_ids: number[];
   review_status: string;
+  is_locked?: boolean;
   good_count: number;
   neutral_count: number;
   bad_count: number;
   quality_summary: string;
   content_version?: number;
+  author_id?: number;
   author_name: string;
+  is_assigned_to_me?: boolean;
   my_vote: string | null;
   my_comment: string | null;
   options: ReviewOption[];
@@ -74,6 +77,7 @@ export default function CrowdReviewPage() {
   const [topics, setTopics] = useState<DictTopic[]>([]);
   const [canAdjudicate, setCanAdjudicate] = useState(false);
   const [canDirectEditDifficulty, setCanDirectEditDifficulty] = useState(false);
+  const [canCreateOwn, setCanCreateOwn] = useState(false);
   const [canViewQuestions, setCanViewQuestions] = useState(false);
 
   // Filters
@@ -82,10 +86,12 @@ export default function CrowdReviewPage() {
   const [topicId, setTopicId] = useState("");
   const [reviewStatus, setReviewStatus] = useState("all_active");
   const [unvotedOnly, setUnvotedOnly] = useState(true);
+  const [assignedToMe, setAssignedToMe] = useState(false);
 
   // Queue state
   const [queue, setQueue] = useState<ReviewQuestion[]>([]);
   const [totalRemaining, setTotalRemaining] = useState(0);
+  const [excludedOwnCount, setExcludedOwnCount] = useState(0);
   const [idx, setIdx] = useState(0);
   const [loading, setLoading] = useState(true);
 
@@ -123,6 +129,7 @@ export default function CrowdReviewPage() {
   const startTimeRef = useRef<number>(Date.now());
   const queueReqSeqRef = useRef<number>(0);
   const queueAbortRef = useRef<AbortController | null>(null);
+  const editedInNewTabRef = useRef<boolean>(false);
 
   useEffect(() => {
     Promise.all([fetch("/api/dictionaries").then((r) => r.json()), fetch("/api/auth/me").then((r) => r.json())]).then(
@@ -135,6 +142,7 @@ export default function CrowdReviewPage() {
         setCanDirectEditDifficulty(
           hasPermission(u, "review:adjudicate") || hasPermission(u, "question:edit_any")
         );
+        setCanCreateOwn(hasPermission(u, "question:create_own"));
         setCanViewQuestions(hasPermission(u, "question:view_all"));
       }
     );
@@ -164,6 +172,7 @@ export default function CrowdReviewPage() {
     const params = new URLSearchParams();
     params.set("review_status", reviewStatus);
     params.set("unvoted_only", String(unvotedOnly));
+    if (assignedToMe) params.set("assigned_to_me", "true");
     params.set("limit", "25");
     if (groupId) params.set("group_id", groupId);
     if (subjectId) params.set("subject_id", subjectId);
@@ -178,6 +187,7 @@ export default function CrowdReviewPage() {
       if (!res.ok) throw new Error(data.error || "加载审阅队列失败");
       setQueue(data.items || []);
       setTotalRemaining(Number(data.total_remaining ?? (data.items || []).length));
+      setExcludedOwnCount(Number(data.excluded_own_count || 0));
       setIdx(0);
       resetQuestionState();
     } catch (e) {
@@ -189,10 +199,21 @@ export default function CrowdReviewPage() {
         setLoading(false);
       }
     }
-  }, [groupId, subjectId, topicId, reviewStatus, unvotedOnly]);
+  }, [groupId, subjectId, topicId, reviewStatus, unvotedOnly, assignedToMe]);
 
   useEffect(() => {
     loadQueue();
+  }, [loadQueue]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (editedInNewTabRef.current) {
+        editedInNewTabRef.current = false;
+        loadQueue();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [loadQueue]);
 
   function resetQuestionState() {
@@ -408,6 +429,18 @@ export default function CrowdReviewPage() {
           仅看我尚未评价的题
         </label>
 
+        <label
+          title="仅展示管理员指派给您负责维护/审校的题目"
+          className="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer"
+        >
+          <input
+            type="checkbox"
+            checked={assignedToMe}
+            onChange={(e) => setAssignedToMe(e.target.checked)}
+          />
+          仅看指派给我的题
+        </label>
+
         <div className="ml-auto text-slate-500 tabular-nums">
           {queue.length > 0 ? (
             totalRemaining > queue.length ? (
@@ -446,7 +479,14 @@ export default function CrowdReviewPage() {
         <div className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-2">
           <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
           <div className="text-base font-medium text-slate-800">当前筛选条件下暂无待评题目</div>
-          <p className="text-xs text-slate-500">可切换产品、状态或取消勾选「仅看我尚未评价的题」继续巡检。</p>
+          <p className="text-xs text-slate-500">
+            可切换产品、状态或调整上方勾选项继续巡检。
+          </p>
+          {excludedOwnCount > 0 && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5 inline-block mt-1">
+              提示：当前筛选下另有 {excludedOwnCount} 道题为您亲手新建或导入，按防自评规则已自动跳过（需由其他老师评审）。
+            </p>
+          )}
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
@@ -466,6 +506,11 @@ export default function CrowdReviewPage() {
               <span className="text-slate-500">
                 {current.subject_name} · {current.topic_name}
               </span>
+              {current.is_assigned_to_me && (
+                <span className="px-2 py-0.5 rounded bg-teal-50 text-[#005c5e] border border-teal-200 font-medium">
+                  指派给我
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-3 text-slate-500">
@@ -476,9 +521,26 @@ export default function CrowdReviewPage() {
                 <Link
                   href={`/questions/${current.id}`}
                   target="_blank"
-                  className="inline-flex items-center gap-1 text-[#007a7c] hover:underline"
+                  onClick={() => {
+                    if (
+                      !current.is_locked &&
+                      (canDirectEditDifficulty || (canCreateOwn && current.is_assigned_to_me))
+                    ) {
+                      editedInNewTabRef.current = true;
+                    }
+                  }}
+                  className={
+                    !current.is_locked &&
+                    (canDirectEditDifficulty || (canCreateOwn && current.is_assigned_to_me))
+                      ? "inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-50 border border-teal-300 text-[#005c5e] hover:bg-teal-100 font-medium"
+                      : "inline-flex items-center gap-1 text-[#007a7c] hover:underline"
+                  }
                 >
-                  {canDirectEditDifficulty ? "编辑原题" : "查看原题"} <ExternalLink className="w-3 h-3" />
+                  {!current.is_locked &&
+                  (canDirectEditDifficulty || (canCreateOwn && current.is_assigned_to_me))
+                    ? "编辑此题"
+                    : "查看原题"}{" "}
+                  <ExternalLink className="w-3 h-3" />
                 </Link>
               )}
             </div>

@@ -10,6 +10,7 @@ export type RoleKey = "reviewer" | "author" | "manager" | "super_admin";
 
 export interface RoleDefinition {
   key: RoleKey;
+  level: "L1" | "L2" | "L3" | "L4";
   label: string;
   badgeCls: string;
   summary: string;
@@ -20,34 +21,38 @@ export interface RoleDefinition {
 export const ROLE_DEFINITIONS: readonly RoleDefinition[] = [
   {
     key: "reviewer",
+    level: "L1",
     label: "评委老师",
     badgeCls: "bg-sky-50 text-sky-800 border-sky-200",
-    summary: "只审题打分与考前试做，不接触全库列表",
-    allowedMenus: "做题式众评（打分 + 提难度建议）、考前试做（仅指派给自己的卷）",
+    summary: "基础评审：只做题式众评打分与考前试做，不接触全库列表",
+    allowedMenus: "做题式众评（打分 + 提难度建议）、考前试做（仅指派给自己的卷）、用户使用手册",
     restrictions: "看不到题库管理，不可出题、改题、组卷、导出或进后台",
   },
   {
     key: "author",
+    level: "L2",
     label: "出题老师",
     badgeCls: "bg-slate-100 text-slate-800 border-slate-200",
-    summary: "日常出题、批量导入与修改本人退回题，并参与众评试做",
-    allowedMenus: "题库管理（仅改本人未锁定题）、在线出题、批量导入、待我修改、做题式众评、考前试做",
+    summary: "领域专家：包含 L1 评委老师全部权限，可出题、批量导入并维护本人/指派题目",
+    allowedMenus: "【包含 L1 全部】+ 题库管理（浏览全库/仅改本人名下未锁定题）、在线出题、批量导入、待我修改",
     restrictions: "不可改他人题目/难度/审核状态，不可组卷、导出或进后台",
   },
   {
     key: "manager",
+    level: "L3",
     label: "审核管理员",
     badgeCls: "bg-amber-50 text-amber-800 border-amber-200",
-    summary: "科目审核把关、改题改难度与组卷验卷",
-    allowedMenus: "题库与出题全套（可改任意题/难度/状态/锁定）、审阅与试做全套（含终审与分歧）、组卷模板、试卷与导出（查看详情/组卷/换题/指派试做）",
+    summary: "技术守门人：包含 L2 出题老师全部权限，负责终审把关、组卷换题与派试做",
+    allowedMenus: "【包含 L2 全部】+ 改任意题/难度/状态/锁定、终审与分歧、组卷模板、试卷管理（详情/组卷/换题/指派试做）",
     restrictions: "不可导出、归档或删除试卷；不可查看运营与实测看板；不可访问系统后台及全库备份",
   },
   {
     key: "super_admin",
+    level: "L4",
     label: "超级管理员",
     badgeCls: "bg-teal-50 text-teal-800 border-teal-200",
-    summary: "核心负责人专属（建议仅开放给 1–2 位负责人）",
-    allowedMenus: "全部功能：唯一拥有运营与实测看板、试卷导出/归档/删除、系统后台（动态字典 / 账号与角色 / AI 模型设置 / 阈值标准 / 全库备份）",
+    summary: "最高权限：包含 L3 审核管理员全部权限，统筹交付、看板与系统后台",
+    allowedMenus: "【包含 L3 全部】+ 运营与实测看板、试卷导出/归档/删除、系统后台（动态字典 / 账号与角色 / AI 模型设置 / 阈值标准 / 全库备份）",
     restrictions: "无限制",
   },
 ] as const;
@@ -189,7 +194,7 @@ export function canAccessRoute(
   if (role === "super_admin") return true;
 
   const p = pathname.split("?")[0].replace(/\/+$/, "") || "/";
-  if (p === "/") return true;
+  if (p === "/" || p === "/guide" || p.startsWith("/guide/")) return true;
   if (p === "/dashboard" || p.startsWith("/dashboard/")) {
     return hasPermission(user, "analytics:manage");
   }

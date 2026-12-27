@@ -30,7 +30,7 @@ export async function GET() {
          SELECT count(*) FROM questions q
          WHERE q.review_status = 'pending'
            AND q.has_unresolved_dispute = false
-           AND ($6::boolean OR q.author_id <> $1)
+           AND ($6::boolean OR q.created_by IS NULL OR q.created_by <> $1)
            AND NOT EXISTS (
              SELECT 1 FROM question_reviews r
              WHERE r.question_id = q.id AND r.reviewer_id = $1

@@ -64,6 +64,7 @@ export async function POST(req: NextRequest) {
         id: string;
         short_code: string;
         author_id: string;
+        created_by: string | null;
         question_type: "single" | "multiple" | "blank";
         correct_answer: string;
         review_status: string;
@@ -71,7 +72,7 @@ export async function POST(req: NextRequest) {
         is_locked: boolean;
         content_version: number;
       }>(
-        `SELECT id, short_code, author_id, question_type, correct_answer,
+        `SELECT id, short_code, author_id, created_by, question_type, correct_answer,
                 review_status, difficulty, is_locked, content_version
          FROM questions
          WHERE id = $1
@@ -92,9 +93,9 @@ export async function POST(req: NextRequest) {
           status: 400,
         });
       }
-      if (!auth.user.is_super_admin && Number(q.author_id) === auth.user.id) {
+      if (!auth.user.is_super_admin && q.created_by !== null && Number(q.created_by) === auth.user.id) {
         throw Object.assign(
-          new Error("不能对自己提交的题目进行众评投票，本人题目初始保持中立，需由其他老师评审"),
+          new Error("不能对自己亲手新建或导入的题目进行众评投票，需由其他老师评审"),
           { status: 403 }
         );
       }

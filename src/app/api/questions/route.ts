@@ -307,8 +307,8 @@ export async function POST(req: NextRequest) {
            short_code, subject_id, topic_id, question_type, difficulty,
            stem, stem_media_ids, normalized_stem, correct_answer,
            analysis, analysis_media_ids, internal_note, external_author_name,
-           author_id, review_status, mutex_group_id, updated_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint[],$8,$9,$10,$11::bigint[],$12,$13,$14,$15,$16,$14)
+           author_id, created_by, review_status, mutex_group_id, updated_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint[],$8,$9,$10,$11::bigint[],$12,$13,$14,$14,$15,$16,$14)
          RETURNING id, short_code`,
         [
           shortCode,

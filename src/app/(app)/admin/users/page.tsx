@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Shield, Edit3, Check, X, Dices, Copy, Eye, EyeOff } from "lucide-react";
+import { Plus, Shield, Edit3, Check, X, Dices, Copy, Eye, EyeOff, Trash2 } from "lucide-react";
 import { getRoleDefinition, ROLE_DEFINITIONS, RoleKey } from "@/lib/permissions";
 
 interface UserRow {
@@ -19,8 +19,11 @@ interface UserRow {
 
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<UserRow[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [okMsg, setOkMsg] = useState("");
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
@@ -39,14 +42,43 @@ export default function AdminUsersPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/admin/users");
-      const data = await res.json();
+      const [res, meRes] = await Promise.all([fetch("/api/admin/users"), fetch("/api/auth/me")]);
+      const [data, meData] = await Promise.all([res.json(), meRes.json()]);
       if (!res.ok) throw new Error(data.error || "加载失败");
       setUsers(data.users || []);
+      setCurrentUserId(Number(meData?.user?.id || 0));
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleDeleteUser(u: UserRow) {
+    if (deletingId !== null) return;
+    if (
+      !confirm(
+        `确定永久删除账号「${u.display_name} (@${u.username})」吗？\n\n注：仅零历史出题/审题/试做/组卷记录的误建或测试账号允许删除；已有记录的账号将被拦截并提示改用「停用」。`
+      )
+    ) {
+      return;
+    }
+    setError("");
+    setOkMsg("");
+    setDeletingId(u.id);
+    try {
+      const res = await fetch(`/api/admin/users/${u.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "删除账号失败");
+        return;
+      }
+      setOkMsg(`已安全删除空账号「${u.display_name} (@${u.username})」`);
+      await loadUsers();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "删除账号失败");
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -162,7 +194,7 @@ export default function AdminUsersPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">账号与角色管理</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            采用 4 选 1 岗位角色制（评委老师 / 出题老师 / 审核管理员 / 超级管理员）；试卷导出、全库备份与系统后台仅限超级管理员
+            采用 4 选 1 逐级递进岗位角色（L1 评委老师 ⊂ L2 出题老师 ⊂ L3 审核管理员 ⊂ L4 超级管理员）；仅零历史记录账号允许删除，其余请使用「停用」
           </p>
         </div>
         <button
@@ -173,6 +205,12 @@ export default function AdminUsersPage() {
           新建内部账号
         </button>
       </div>
+
+      {okMsg && (
+        <div className="rounded border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+          {okMsg}
+        </div>
+      )}
 
       {error && (
         <div className="rounded border border-red-300 bg-red-50 px-4 py-2.5 text-sm text-red-700">
@@ -216,7 +254,7 @@ export default function AdminUsersPage() {
                       <span
                         className={`inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium border ${roleDef.badgeCls}`}
                       >
-                        {roleDef.label}
+                        {roleDef.level} {roleDef.label}
                       </span>
                       <div className="text-[11px] text-slate-400 mt-1">{roleDef.summary}</div>
                     </td>
@@ -235,12 +273,25 @@ export default function AdminUsersPage() {
                       {u.last_login_at ? new Date(u.last_login_at).toLocaleString("zh-CN") : "从未登录"}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => openEdit(u)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#007a7c] hover:text-[#005c5e] px-2 py-1 rounded hover:bg-teal-50 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" /> 编辑
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => openEdit(u)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#007a7c] hover:text-[#005c5e] px-2 py-1 rounded hover:bg-teal-50 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> 编辑
+                        </button>
+                        {u.id !== currentUserId && (
+                          <button
+                            onClick={() => handleDeleteUser(u)}
+                            disabled={deletingId === u.id}
+                            title="仅允许删除零历史业务记录的误建/测试账号"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700 px-2 py-1 rounded hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {deletingId === u.id ? "删除中" : "删除"}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -363,7 +414,9 @@ export default function AdminUsersPage() {
               {/* 4 选 1 岗位角色单选 */}
               <div className="space-y-2 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700">岗位角色（4 选 1 单选）*</span>
+                  <span className="text-xs font-semibold text-slate-700">
+                    岗位角色（4 选 1 单选 · 从 L1 到 L4 权限逐级包含）*
+                  </span>
                   <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
@@ -396,6 +449,9 @@ export default function AdminUsersPage() {
                         />
                         <div className="flex-1 text-xs space-y-1">
                           <div className="flex items-center gap-2">
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border ${r.badgeCls}`}>
+                              {r.level}
+                            </span>
                             <span className="font-semibold text-sm text-slate-900">{r.label}</span>
                             <span className="text-slate-500">{r.summary}</span>
                           </div>

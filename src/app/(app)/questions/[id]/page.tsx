@@ -168,6 +168,7 @@ interface QuestionDetail extends InitialQuestionData {
   subject_name: string;
   topic_name: string;
   author_id: number;
+  created_by?: number | null;
   author_name: string;
   legacy_keywords: string;
   review_status: string;
@@ -1061,8 +1062,11 @@ function QuestionDetailInner() {
               ? "草稿题目尚未提交审核，暂不可进行质量投票。"
               : detail.review_status === "retired"
               ? "题目已停用，不可进行质量投票。"
-              : currentUser && !currentUser.is_super_admin && currentUser.id === detail.author_id
-              ? "防自评规则：本人提交的题目不可自评，需由其他老师或超级管理员投票评价。"
+              : currentUser &&
+                !currentUser.is_super_admin &&
+                detail.created_by != null &&
+                currentUser.id === detail.created_by
+              ? "防自评规则：本人亲手新建或导入的题目不可自评，需由其他老师或超级管理员投票评价。"
               : "当前角色无质量投票权限，仅可查看已有众评记录。"}
           </div>
         )}

@@ -30,17 +30,19 @@ sicert/
 │   ├── 002_blueprint_tags_archive.sql    # 组卷模板 tags text[]（GIN 索引）与 is_archived 归档列
 │   ├── 003_scoring_analytics_hardening.sql # 活分值与及格线、题目 content_version、服务端盲做与试做实测计分列
 │   ├── 004_blocked_question_stems.sql    # 淘汰题目防重导黑名单（含 GIN pg_trgm 索引）
-│   └── 005_kaas_easy_mode.sql            # KAAS 存量老题标记与简单模式开关
+│   ├── 005_kaas_easy_mode.sql            # KAAS 存量老题标记与简单模式开关
+│   └── 006_question_created_by.sql       # 区分题目原始创建人 created_by 与维护责任人 author_id（含历史回填）
 ├── scripts/
 │   ├── migrate.ts                   # 幂等迁移执行器（npm run db:migrate）
 │   ├── seed.ts                      # 幂等初始化字典、6 套 KAAS 预设模板与初始超管（npm run db:seed）
 │   └── import_initial_sources.ts    # 历史多源清洗入库脚本（npm run db:import，需本地原件目录）
 ├── src/
 │   ├── app/
-│   │   ├── (app)/                   # 鉴权后业务页面（questions/review/blueprints/papers/pilot/import/dashboard/backup/admin/*）
+│   │   ├── (app)/                   # 鉴权后业务页面（questions/review/blueprints/papers/pilot/import/dashboard/backup/guide/admin/*）
 │   │   ├── api/                     # 全量 REST API（auth/questions/reviews/blueprints/papers/pilot/import/media/dashboard/backup/admin/*）
-│   │   └── login/                   # 登录页（登录后按角色自动跳转首页）
-│   ├── components/                  # AppShell（侧边栏 + 4 项实时待办角标 + 自主改密弹窗）、QuestionEditor（Ctrl+V 贴图 + 双引擎查重 + 黑名单告警）
+│   │   ├── login/                   # 登录页（登录后按角色自动跳转首页）
+│   │   └── icon.svg                 # SC 矢量 Favicon
+│   ├── components/                  # AppShell（侧边栏 + canAccessRoute 同步路由守卫 + Logo 回首页 + 4 项实时待办角标 + 站内手册 + 自主改密弹窗）、QuestionEditor（Ctrl+V 贴图 + 双引擎查重 + 黑名单告警）
 │   └── lib/                         # db / auth / permissions / normalize / media / crypto / ai / retire-reasons / blocked-check / paper-similarity / blueprint-schema / scoring / ksx-docx
 └── templates/
     └── ksx_simple.docx              # 考试星官方空白底板（不含任何真题）
@@ -61,16 +63,17 @@ sicert/
 3. **选择题有效选项（文字或图片）≥ 4**：在线出题、Word 模板导入、历史清洗脚本均硬性校验。
 4. **不定项考法**：底层仍按答案个数拆为单选/多选入库；仅在组卷模板/导出层提供「选择题不定项混排导出（`export_as_indefinite`）」开关，导出考试星时统一输出为多选题。
 
-### 3.3 4 选 1 岗位角色权限（防泄题、防越权）
-5. 系统采用单选 4 角色模型（定义于 [src/lib/permissions.ts](src/lib/permissions.ts)）：
-   - **评委老师（`reviewer`）**：登录后直达 `/review`，仅可见「做题式众评（打分 + 提难度建议）」与「考前试做（仅指派给自己的卷）」；**禁止访问** `/questions`、`/api/questions`、`/api/questions/dedup`、`/api/mutex-groups`、`/api/media/upload` 与 `/api/papers`（返回 `403`），且 `/api/dictionaries` 不暴露同事列表与账号；
-   - **出题老师（`author`）**：题库浏览（只读他人题）、在线出题与维护本人未锁定且未停用题（修改本人已审核题自动退回 `pending` 待审核）、Word 模板导入、待我修改 + 众评（禁止自评、提难度建议）+ 考前试做；禁止访问 `/api/papers` 与修改他人互斥变式组名；
-   - **审核管理员（`manager`）**：题库与出题全套（改任意题/难度/状态/锁定、批量改难度、指派责任老师）+ 审阅与试做全套（终审与分歧裁决、众评直接改难度）+ 组卷模板 + 试卷管理（查看详情/组卷/换题/指派试做）；**严禁导出考试星 `.docx`、严禁归档/恢复/删除试卷、严禁全库 ZIP 备份、不可看运营与实测看板及系统后台**；
-   - **超级管理员（`super_admin`）**：登录后直达顶置独立的「运营与实测看板」（`/dashboard`）；全部功能，**唯一**拥有考试星导出（`paper:export`）、试卷归档/删除、运营与双维度实测看板（`analytics:manage`）及系统后台（动态字典 / 账号与角色 / AI 模型设置 / 阈值标准 `/admin/thresholds` / 全库备份 `/backup`）。
-   - **账号安全与体验**：支持手机号登录与中文/拼音姓名；新建账号自动生成 10 位随机初始密码（显隐 + 一键复制凭据）；侧边栏支持全员自主改密（改密后清除其他设备会话）。
+### 3.3 L1–L4 逐级岗位角色权限（防泄题、防越权）
+5. 系统采用单选 4 角色逐级包含模型（`L1 ⊂ L2 ⊂ L3 ⊂ L4`，定义于 [src/lib/permissions.ts](src/lib/permissions.ts)），并由 `AppShell` 全局页面路由守卫（`canAccessRoute`）与后端 `403` 双重拦截：
+   - **L1 评委老师（`reviewer`）**：登录后直达 `/review`，仅可见「做题式众评（打分 + 提难度建议）」、「考前试做（仅指派给自己的卷）」与站内「用户使用手册」（`/guide`）；**禁止访问** `/questions`、`/api/questions`、`/api/questions/dedup`、`/api/mutex-groups`、`/api/media/upload` 与 `/api/papers`（返回 `403`），且 `/api/dictionaries` 不暴露同事列表与账号；
+   - **L2 出题老师（`author`）**：包含 L1 全部 + 题库浏览（只读他人题）、在线出题与维护本人未锁定且未停用题（修改本人已审核题自动退回 `pending` 待审核）、Word 模板导入、待我修改 + 众评（仅禁止自评本人创建/导入题、提难度建议）+ 考前试做；禁止访问 `/api/papers` 与修改他人互斥变式组名；
+   - **L3 审核管理员（`manager`）**：包含 L2 全部 + 题库与出题全套（改任意题/难度/状态/锁定、批量改难度、指派维护责任老师）+ 审阅与试做全套（终审与分歧裁决、众评直接改难度）+ 组卷模板 + 试卷管理（查看详情/组卷/换题/指派试做）；**严禁导出考试星 `.docx`、严禁归档/恢复/删除试卷、严禁全库 ZIP 备份、不可看运营与实测看板及系统后台**；
+   - **L4 超级管理员（`super_admin`）**：包含 L3 全部，登录后直达顶置独立的「运营与实测看板」（`/dashboard`）；**唯一**拥有考试星导出（`paper:export`）、试卷归档/删除、运营与双维度实测看板（`analytics:manage`）及系统后台（动态字典 / 账号与角色 / AI 模型设置 / 阈值标准 `/admin/thresholds` / 全库备份 `/backup`）。
+   - **账号安全、删除保护与便捷入口**：支持手机号登录与中文/拼音姓名；新建账号自动生成 10 位随机初始密码（显隐 + 一键复制凭据）；侧边栏支持全员自主改密（改密后清除其他设备会话）、左上角 Logo 点击返回 `getDefaultHomePath(user)`、底部提供全员可见的极简站内「用户使用手册」（`/guide`）；超管支持安全物理删除**零历史业务记录**的空号（`DELETE /api/admin/users/[id]`，严格校验全库 13 处 `users(id)` 外键并加活跃超管行锁，存在任何记录返回 `409` 并提示改用停用）。
 
 ### 3.4 审核、众评与终审闭环
-6. **状态与质量**：审核状态为 `draft / pending / approved / needs_revision / retired` + 独立 `is_locked` 开关；只有 `approved` 才可被抽题。**任何人（含超管）均不可手动修改质量汇总**，质量严格由众评投票聚合（每人每题独立 1 票、可改投互不覆盖；非超管角色禁止对本人提交题自评，**超级管理员可对全库任意题目投出独立 1 票质量评分**）：存在未解决差评 → `bad` 并推入终审分歧队列；无未解决差评且满足 `/admin/thresholds` 配置的好评门槛（默认 `好评 ≥ 2 且好评率 ≥ 60%`）→ `good`；其余为 `neutral`。
+6. **状态与质量**：审核状态为 `draft / pending / approved / needs_revision / retired` + 独立 `is_locked` 开关；只有 `approved` 才可被抽题。**任何人（含超管）均不可手动修改质量汇总**，质量严格由众评投票聚合（每人每题独立 1 票、可改投互不覆盖）：存在未解决差评 → `bad` 并推入终审分歧队列；无未解决差评且满足 `/admin/thresholds` 配置的好评门槛（默认 `好评 ≥ 2 且好评率 ≥ 60%`）→ `good`；其余为 `neutral`。
+   - **原始创建人（`created_by`）与维护责任人（`author_id`）分离**：通过 `006_question_created_by.sql` 区分题目原始创建/导入人与后续被指派的维护责任人；非超管角色的防自评规则**仅拦截 `created_by = current_user`**（超级管理员可对全库任意题目投出独立 1 票），解除被管理员批量指派的历史题/AI 题的自评拦截；做题式众评页支持勾选 **「仅看指派给我的题」**（`assigned_to_me=true`）与 **「编辑此题」** 快捷入口（新标签页改完切回后自动刷新最新 `content_version`）；
    - **盲做服务端判分与内容版本平反**：做题式众评默认盲做并支持一键切换明答；盲做答案完全由服务端比对标准答案计算得分率；`questions.content_version` 仅在题干/选项/正确答案实质性变更时递增，争议差评/标疑与后续修订的错题在教师与题目实测分析中自动免责平反；
    - **终审、分歧互斥与详情页闭环**：`/questions` 提供 7 项互斥状态视图（含红色「分歧待复核」虚拟筛选），`/review/adjudicate` 支持「分歧待复核 / 待审核队列 / 已停用」3 页签按 7 大展示分组筛选与每页 25 题分页；做题式众评与角标自动排除未解决分歧题且记忆终审一步审核复选框；单题（含 `PATCH /api/questions/[id]`）或批量退回修改均**强制校验修改意见非空**（空意见返回 `400`）；题目详情页变更产品时自动重算 `short_code` 并在 `legacy_keywords` 追加原编号，保存采用 PostgreSQL `xmin` 行版本乐观锁防并发覆盖；具终审权用户在详情页底部常驻「保存修改并审核通过」；
    - **停用原因 4 选 1 与淘汰防重导黑名单**：停用原因（重复题 / 超出认证考察范围 / 内容过时 / 题目或答案有误）复用 `questions.revision_comment`；超管永久删除停用题自动转入 `blocked_question_stems`（支持移出黑名单）；Word 导入、在线查重与历史清洗脚本全链路按 [src/lib/blocked-check.ts](src/lib/blocked-check.ts) 与 [src/lib/retire-reasons.ts](src/lib/retire-reasons.ts) 拦截（重复题仅精确拦截，其余三类精确 + `pg_trgm ≥ 0.80` 近似拦截）；
@@ -89,7 +92,7 @@ sicert/
    - **同卷相似/变式题自动避撞（[src/lib/paper-similarity.ts](src/lib/paper-similarity.ts)）**：组卷弹窗默认勾选 `avoid_similar_in_paper = true`，程序按 3 条显式题干/选项相似度阈值（同时兼容手工 `mutex_group_id`）自动防止同卷出现相似变式题；遇到冷门考点缺题时支持组卷人取消勾选放行；
    - **单题换题硬校验**：强制同产品、同题型且不与本卷已有题目重复，候选列表自动将无相似冲突题目置顶并对相似候选标出冲突题号；
    - 当日试卷号 `paper_code` 采用 `MAX(后缀) + 1` 生成（防止删卷后再次组卷唯一键冲突）；支持试卷归档/还原（归档试卷重新导出仍保留 `archived` 状态）与任意状态硬删除（自动回退 `exposure_count`）；
-   - 考前试做按试卷快照分值真实计分（100 分制、及格线判定、多选少选得一半分）；单题换题事务内同步更新未完成试做的 `paper_pilot_answers`（含 `question_content_version`）；读取试做与已完成健康报告以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告；试做页保存单题失败时必须中止切题与交卷。
+   - 考前试做指派下拉框默认空白占位（防误选），全部试做完成后试卷状态展示绿色「试做完成」徽章；试做按试卷快照分值真实计分（100 分制、及格线判定、多选少选得一半分）；单题换题事务内同步更新未完成试做的 `paper_pilot_answers`（含 `question_content_version`）；读取试做与已完成健康报告以 `paper_pilot_answers LEFT JOIN exam_paper_items` 为主，保证后续换题不破坏历史报告；试做页保存单题失败时必须中止切题与交卷。
 
 ### 3.7 双引擎 AI 查重、双维度实测看板与考试星 `.docx` 硬规范
 10. **两级 AI 查重**：`pg_trgm` 召回 Top 15 + 后台 `/admin/settings` 配置的 OpenAI 兼容模型语义判定 `duplicate / variant / distinct` + 中文理由；支持一键编入互斥变式组；取值顺序为数据库配置 → `.env.local` → 自动降级纯词法。
@@ -111,5 +114,5 @@ sicert/
 - **常用数据库命令**：
   ```bash
   npm run db:migrate   # 执行全部未应用的顺序 SQL 迁移
-  npm run db:seed      # 幂等初始化字典、5 套 KAAS 预设模板与初始超管账号
+  npm run db:seed      # 幂等初始化字典、6 套 KAAS 预设模板与初始超管账号
   ```

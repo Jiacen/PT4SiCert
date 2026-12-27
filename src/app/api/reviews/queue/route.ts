@@ -13,42 +13,50 @@ export async function GET(req: NextRequest) {
   const topicId = parseSafeInt(searchParams.get("topic_id"), 0, 0, 100000000);
   const reviewStatus = searchParams.get("review_status") || "all_active";
   const unvotedOnly = searchParams.get("unvoted_only") !== "false";
+  const assignedToMe = searchParams.get("assigned_to_me") === "true";
   const limit = parseSafeInt(searchParams.get("limit"), 20, 1, 50);
 
   const params: unknown[] = [auth.user.id];
-  // 超级管理员可对全库题目质量投票；其余角色禁止自评，队列排除本人提交的题目；已进入分歧待复核的题交由终审处理
-  const where: string[] = [
+  // 超级管理员可对全库题目质量投票；其余角色仅对亲手新建/导入的题目（created_by = 本人）防自评，
+  // 管理员批量指派维护的历史/AI 导入题（author_id = 本人但 created_by <> 本人）可正常参与众评；
+  // 已进入分歧待复核的题交由终审处理。
+  const baseWhere: string[] = [
     `q.review_status IN ('pending', 'approved')`,
     `q.has_unresolved_dispute = false`,
   ];
-  if (!auth.user.is_super_admin) {
-    where.push(`q.author_id <> $1`);
-  }
 
   if (reviewStatus === "pending" || reviewStatus === "approved") {
     params.push(reviewStatus);
-    where.push(`q.review_status = $${params.length}`);
+    baseWhere.push(`q.review_status = $${params.length}`);
   }
   if (groupId > 0) {
     params.push(groupId);
-    where.push(`s.display_group_id = $${params.length}`);
+    baseWhere.push(`s.display_group_id = $${params.length}`);
   }
   if (subjectId > 0) {
     params.push(subjectId);
-    where.push(`q.subject_id = $${params.length}`);
+    baseWhere.push(`q.subject_id = $${params.length}`);
   }
   if (topicId > 0) {
     params.push(topicId);
-    where.push(`q.topic_id = $${params.length}`);
+    baseWhere.push(`q.topic_id = $${params.length}`);
+  }
+  if (assignedToMe) {
+    baseWhere.push(`q.author_id = $1`);
   }
   if (unvotedOnly) {
-    where.push(`my_rev.id IS NULL`);
+    baseWhere.push(`my_rev.id IS NULL`);
+  }
+
+  const where = [...baseWhere];
+  if (!auth.user.is_super_admin) {
+    where.push(`(q.created_by IS NULL OR q.created_by <> $1)`);
   }
 
   const countParams = [...params];
   params.push(limit);
 
-  const [countRes, qRes] = await Promise.all([
+  const [countRes, excludedOwnRes, qRes] = await Promise.all([
     query<{ total: string }>(
       `SELECT count(*)::text AS total
        FROM questions q
@@ -57,6 +65,16 @@ export async function GET(req: NextRequest) {
        WHERE ${where.join(" AND ")}`,
       countParams
     ),
+    auth.user.is_super_admin
+      ? Promise.resolve({ rows: [{ cnt: "0" }] })
+      : query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt
+           FROM questions q
+           JOIN subjects s ON s.id = q.subject_id
+           LEFT JOIN question_reviews my_rev ON my_rev.question_id = q.id AND my_rev.reviewer_id = $1
+           WHERE ${[...baseWhere, `q.created_by = $1`].join(" AND ")}`,
+          countParams
+        ),
     query<{
     id: string;
     short_code: string;
@@ -72,11 +90,13 @@ export async function GET(req: NextRequest) {
     analysis: string;
     analysis_media_ids: string[];
     review_status: string;
+    is_locked: boolean;
     good_count: number;
     neutral_count: number;
     bad_count: number;
     quality_summary: string;
     content_version: number;
+    author_id: string;
     author_name: string;
     my_vote: string | null;
     my_comment: string | null;
@@ -84,8 +104,8 @@ export async function GET(req: NextRequest) {
     `SELECT q.id, q.short_code, q.subject_id, s.name AS subject_name,
             q.topic_id, t.name AS topic_name, q.question_type, q.difficulty,
             q.stem, q.stem_media_ids, q.correct_answer, q.analysis, q.analysis_media_ids,
-            q.review_status, q.good_count, q.neutral_count, q.bad_count, q.quality_summary,
-            q.content_version,
+            q.review_status, q.is_locked, q.good_count, q.neutral_count, q.bad_count, q.quality_summary,
+            q.content_version, q.author_id,
             u.display_name AS author_name,
             my_rev.vote AS my_vote, my_rev.comment AS my_comment
      FROM questions q
@@ -135,11 +155,15 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     total_remaining: Number(countRes.rows[0]?.total || 0),
+    excluded_own_count: Number(excludedOwnRes.rows[0]?.cnt || 0),
     items: qRes.rows.map((r) => ({
       ...r,
       id: Number(r.id),
       subject_id: Number(r.subject_id),
       topic_id: Number(r.topic_id),
+      author_id: Number(r.author_id),
+      is_locked: Boolean(r.is_locked),
+      is_assigned_to_me: Number(r.author_id) === auth.user.id,
       content_version: Number(r.content_version || 1),
       stem_media_ids: (r.stem_media_ids || []).map(Number),
       analysis_media_ids: (r.analysis_media_ids || []).map(Number),
